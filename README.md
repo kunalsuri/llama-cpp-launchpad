@@ -239,7 +239,7 @@ PORT=9000 UI=translation ./scripts/unix/serve.sh
 
 ## Develop and contribute
 
-Read [CLAUDE.md](CLAUDE.md) (the rules, each from a real bug) and [tests/README.md](tests/README.md) (the test
+Read [AGENTS.md](AGENTS.md) (the rules, each from a real bug; [CLAUDE.md](CLAUDE.md) points there) and [tests/README.md](tests/README.md) (the test
 workflow: test first, red, green). Pull requests should come with tests.
 
 ```bash

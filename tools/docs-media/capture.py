@@ -382,7 +382,7 @@ def free_port() -> int:
 
 
 def missing(need_terminal: bool) -> list:
-    """Every program this capture needs and could not find or run (CLAUDE.md rules 3 and 5: say what is missing)."""
+    """Every program this capture needs and could not find or run (AGENTS.md rules 3 and 5: say what is missing)."""
     out = []
     if not shutil.which("ffmpeg"):
         out.append("ffmpeg (https://ffmpeg.org/download.html)")

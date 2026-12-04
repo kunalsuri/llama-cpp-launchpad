@@ -3,6 +3,7 @@
 
   python tests/run.py                  run everything
   python tests/run.py -k ollama        only tests whose name contains 'ollama' (repeatable)
+  python tests/run.py --fast           skip slow browser and launcher subprocess suites (fast TDD loop)
   python tests/run.py --repeat 5       run the whole suite 5 times; any failure fails (finds flaky tests)
   python tests/run.py --failfast       stop at the first failure
   python tests/run.py --list           print the tests that would run, run nothing
@@ -44,11 +45,20 @@ class TimedResult(unittest.TextTestResult):
         super().stopTest(test)
 
 
-def collect(patterns: list) -> unittest.TestSuite:
+# Slow end-to-end suites skipped under --fast (still run in default, --repeat, and CI).
+SLOW_CLASSES = {"TestBrowser", "TestPageHistoryAndFiles", "TestServeMenuSplitModels",
+                "TestLauncherExitStatus", "TestLaunchpadLauncher"}
+
+
+def collect(patterns: list, fast: bool = False) -> unittest.TestSuite:
     loader = unittest.TestLoader()
     if patterns:
         loader.testNamePatterns = [p if "*" in p else f"*{p}*" for p in patterns]
-    return loader.discover(str(HERE), pattern="test_*.py", top_level_dir=str(HERE))
+    suite = loader.discover(str(HERE), pattern="test_*.py", top_level_dir=str(HERE))
+    if not fast:
+        return suite
+    kept = [t for t in flatten(suite) if t.id().rsplit(".", 2)[-2] not in SLOW_CLASSES]
+    return unittest.TestSuite(kept)
 
 
 def flatten(suite) -> list:
@@ -58,13 +68,13 @@ def flatten(suite) -> list:
     return out
 
 
-def run_once(patterns: list, failfast: bool, quiet: bool) -> tuple:
-    suite = collect(patterns)
+def run_once(patterns: list, failfast: bool, quiet: bool, fast: bool = False) -> tuple:
+    suite = collect(patterns, fast=fast)
     count = suite.countTestCases()
     if count == 0:
         return 2, 0
-    runner = unittest.TextTestRunner(verbosity=1 if quiet else 2, failfast=failfast, resultclass=TimedResult,
-                                     stream=sys.stdout)
+    runner = unittest.TextTestRunner(verbosity=1 if quiet else 2, failfast=failfast, buffer=quiet,
+                                     resultclass=TimedResult, stream=sys.stdout)
     result = runner.run(suite)
     slow = sorted(getattr(result, "timings", []), reverse=True)[:5]
     print("\nslowest: " + ", ".join(f"{t:.1f}s {i.rsplit('.', 2)[-2]}.{i.rsplit('.', 1)[-1]}" for t, i in slow))
@@ -91,6 +101,7 @@ def parse_args(argv: list | None = None) -> argparse.Namespace:
     ap.add_argument("-k", action="append", default=[], metavar="TEXT", help="only tests whose name contains TEXT")
     ap.add_argument("--repeat", type=int, default=1, metavar="N", help="run the suite N times (flaky-test hunt)")
     ap.add_argument("--failfast", action="store_true")
+    ap.add_argument("--fast", action="store_true", help="skip slow browser and launcher subprocess suites")
     ap.add_argument("--list", action="store_true", help="list the selected tests and exit")
     ap.add_argument("--quiet", "-q", action="store_true")
     ap.add_argument("--as", dest="persona", choices=sorted(PERSONAS), metavar="NAME",
@@ -111,7 +122,8 @@ def child_args(args: argparse.Namespace) -> list:
         out += ["-k", text]
     if args.repeat != 1:
         out += ["--repeat", str(args.repeat)]
-    for flag, on in (("--failfast", args.failfast), ("--list", args.list), ("--quiet", args.quiet)):
+    for flag, on in (("--failfast", args.failfast), ("--fast", args.fast), ("--list", args.list),
+                     ("--quiet", args.quiet)):
         if on:
             out.append(flag)
     return out
@@ -137,17 +149,23 @@ def apply_persona(name: str):
 
 # Files the app writes for the user. A test that forgets to pin one must not overwrite the developer's own setup.
 ISOLATED_VARS = ("STATE_FILE", "MODELS_DIR", "LP_RADAR_DIR")
+PROXY_VARS = ("http_proxy", "https_proxy", "all_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY")
+NO_PROXY_VARS = ("no_proxy", "NO_PROXY")
 
 
 def isolate_user_state():
-    """Point the app's state file, models folder and radar folder at a fresh temp dir. Returns an undo function.
-    Tests still pin their own paths; this is the safety net under them (also used by conftest.py for pytest)."""
+    """Point the app's state file, models folder and radar folder at a fresh temp dir, and isolate localhost
+    from host proxy variables. Returns an undo function. Used here and by conftest.py for pytest."""
     import shutil
     import tempfile
     tmp = Path(tempfile.mkdtemp(prefix="launchpad-tests-"))
-    before = {v: os.environ.get(v) for v in ISOLATED_VARS}
+    tracked = ISOLATED_VARS + PROXY_VARS + NO_PROXY_VARS
+    before = {v: os.environ.get(v) for v in tracked}
+    for var in PROXY_VARS:
+        os.environ.pop(var, None)
     os.environ.update({"STATE_FILE": str(tmp / "state"), "MODELS_DIR": str(tmp / "models"),
-                       "LP_RADAR_DIR": str(tmp / "radar")})
+                       "LP_RADAR_DIR": str(tmp / "radar"),
+                       "no_proxy": "127.0.0.1,localhost", "NO_PROXY": "127.0.0.1,localhost"})
 
     def undo() -> None:
         for var, value in before.items():
@@ -184,14 +202,14 @@ def run_selected(args: argparse.Namespace) -> int:
     sys.path.insert(0, str(ROOT / "utils"))
 
     if args.list:
-        names = [t.id() for t in flatten(collect(args.k))]
+        names = [t.id() for t in flatten(collect(args.k, fast=args.fast))]
         print("\n".join(names))
         return 0 if names else 2
     worst, total = 0, 0
     for n in range(1, args.repeat + 1):
         if args.repeat > 1:
             print(f"\n=== run {n} of {args.repeat} ===")
-        rc, count = run_once(args.k, args.failfast, args.quiet)
+        rc, count = run_once(args.k, args.failfast, args.quiet, fast=args.fast)
         total += count
         worst = max(worst, rc)
         if rc and args.failfast:

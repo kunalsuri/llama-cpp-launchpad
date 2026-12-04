@@ -102,6 +102,11 @@ class TestLaunchers(unittest.TestCase):
             text = source(sh)
             self.assertTrue(text.startswith("#!/usr/bin/env bash"), sh.name)
 
+    def test_unix_and_mac_launchers_have_lf_line_endings(self):
+        scripts = ROOT / "scripts"
+        for path in sorted(list((scripts / "unix").glob("*.sh")) + list((scripts / "mac").glob("*.command"))):
+            self.assertNotIn(b"\r", path.read_bytes(), f"{path.name} has CRLF line endings")
+
 
 def code_lines(path):
     """Executable lines of a launcher: no blanks, no comments."""
@@ -447,6 +452,22 @@ class TestSuiteLeavesTheProjectAlone(unittest.TestCase):
         undo()
         self.assertEqual({v: os.environ.get(v) for v in run.ISOLATED_VARS}, before)
 
+    def test_runner_isolation_clears_proxy_vars_and_restores_them(self):
+        import run
+        with unittest.mock.patch.dict(os.environ, {"http_proxy": "http://127.0.0.1:1",
+                                                   "HTTPS_PROXY": "http://127.0.0.1:2", "NO_PROXY": ""}):
+            undo = run.isolate_user_state()
+            try:
+                self.assertNotIn("http_proxy", os.environ)
+                self.assertNotIn("HTTPS_PROXY", os.environ)
+                self.assertIn("127.0.0.1", os.environ.get("NO_PROXY", ""))
+                self.assertIn("127.0.0.1", os.environ.get("no_proxy", ""))
+            finally:
+                undo()
+            self.assertEqual(os.environ.get("http_proxy"), "http://127.0.0.1:1")
+            self.assertEqual(os.environ.get("HTTPS_PROXY"), "http://127.0.0.1:2")
+            self.assertEqual(os.environ.get("NO_PROXY"), "")
+
 
 class TestRunnerAndWorkflow(unittest.TestCase):
     def test_runner_lists_what_it_would_run(self):
@@ -472,6 +493,29 @@ class TestRunnerAndWorkflow(unittest.TestCase):
         done = subprocess.run([sys.executable, "-I", str(HERE / "run.py"), "-k", "no_such_test_name_xyz"],
                               capture_output=True, text=True, timeout=60)
         self.assertEqual(done.returncode, 2, "running zero tests is an error, not a pass")
+
+    def test_quiet_buffers_stdout_on_passing_tests(self):
+        done = subprocess.run([sys.executable, "-I", str(HERE / "run.py"), "--quiet", "-k", "test_main_cli_dashboard"],
+                              capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertNotIn("HUGGING FACE LOCAL MODEL RADAR", done.stdout)
+
+    def test_fast_mode_parses_passes_to_coverage_and_skips_slow_suites(self):
+        spec = importlib.util.spec_from_file_location("lp_run_fast", HERE / "run.py")
+        run = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(run)
+        args = run.parse_args(["--fast", "--cov"])
+        self.assertTrue(args.fast)
+        self.assertEqual(run.child_args(args), ["--fast"])
+        done = subprocess.run([sys.executable, "-I", str(HERE / "run.py"), "--fast", "--list"],
+                              capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        classes = {line.rsplit(".", 2)[-2] for line in done.stdout.splitlines() if "." in line}
+        for slow in ("TestBrowser", "TestPageHistoryAndFiles", "TestServeMenuSplitModels",
+                     "TestLauncherExitStatus", "TestLaunchpadLauncher"):
+            self.assertNotIn(slow, classes)
+        for fast in ("TestSourceAudit", "TestPageScript", "TestEveryModuleHasTests"):
+            self.assertIn(fast, classes)
 
     def test_ci_runs_the_runner_on_all_three_platforms(self):
         text = source(ROOT / ".github" / "workflows" / "ci.yml")

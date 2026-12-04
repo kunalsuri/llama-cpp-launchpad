@@ -4,7 +4,7 @@ description: >-
   Use this skill to fetch, score, and monitor fresh GGUF models directly from Hugging Face,
   evaluate hardware fit against local system RAM/GPU, and inspect historical trend snapshots.
 license: MIT
-compatibility: Python 3.9+ (Windows, macOS, Linux)
+compatibility: Python 3.10+ (Windows, macOS, Linux)
 metadata:
   standard: agentskills.io
 ---
