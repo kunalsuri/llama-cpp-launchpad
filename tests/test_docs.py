@@ -2,7 +2,7 @@
 
 Every screenshot, GIF, MP4 and terminal recording under docs/media/ must be listed in docs/media/manifest.json with
 the run that made it: date, machine, the llama-server it used and the model. A capture made with the test suite's
-fake llama-server is refused, because it shows replies and speeds no real model produced (CLAUDE.md rule 3: never
+fake llama-server is refused, because it shows replies and speeds no real model produced (AGENTS.md rule 3: never
 show what did not happen). The checks on one entry live in tools/docs-media/capture.py, so the tool that writes the
 manifest and this test agree on what a complete entry is.
 """
@@ -20,6 +20,9 @@ sys.path.insert(0, str(ROOT / "tools" / "docs-media"))
 import capture  # noqa: E402
 
 PAGES = [ROOT / "README.md"] + sorted(DOCS.rglob("*.md"))
+# The guides agents and contributors read: their links are checked too, so a moved rule cannot leave a dead link.
+GUIDES = ([ROOT / "AGENTS.md", ROOT / "CLAUDE.md", HERE / "README.md"] + sorted((ROOT / ".agents").rglob("*.md"))
+          + sorted((ROOT / ".claude" / "skills").rglob("*.md")))
 LINK = re.compile(r"!?\[[^\]]*\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)|<(?:img|video|source|a)\b[^>]*?(?:src|href)=\"([^\"]+)\"")
 MEDIA_TYPES = {".png", ".gif", ".mp4", ".webm", ".cast", ".svg", ".jpg", ".jpeg", ".webp"}
 
@@ -42,9 +45,15 @@ def links(page):
 
 
 class TestLinks(unittest.TestCase):
+    def test_no_link_points_at_one_machine(self):
+        """file:// links and drive letters work only on the computer that wrote them, and show that person's paths."""
+        problems = [f"{page.relative_to(ROOT)}: {target}" for page in PAGES + GUIDES for target in links(page)
+                    if re.match(r"(?i)file:|[a-z]:[\\/]", target)]
+        self.assertEqual(problems, [])
+
     def test_every_relative_link_and_anchor_resolves(self):
         problems = []
-        for page in PAGES:
+        for page in PAGES + GUIDES:
             for target in links(page):
                 if re.match(r"[a-z]+:", target) or target.startswith("//"):
                     continue                                   # web addresses are not checked offline

@@ -4,7 +4,7 @@ description: >-
   Use this skill when inspecting, adding, updating, or validating curated GGUF models
   in utils/models.catalog, ensuring correct syntax, accurate byte sizes, and appropriate tags.
 license: MIT
-compatibility: Python 3.9+ (Windows, macOS, Linux)
+compatibility: Python 3.10+ (Windows, macOS, Linux)
 metadata:
   standard: agentskills.io
 ---
@@ -52,5 +52,5 @@ When adding a new entry to `utils/models.catalog`:
 5. **Run Catalog Validation Tests**:
    Execute the recommend tests to ensure parsing succeeds:
    ```bash
-   python -m unittest tests.test_model_setup.TestRecommend.test_catalog_is_well_formed -v
+   python tests/run.py -k test_catalog_is_well_formed
    ```

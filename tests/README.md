@@ -4,6 +4,7 @@ One command, same on Windows, macOS, Linux and in CI (standard library only):
 
 ```
 python tests/run.py                 # everything
+python tests/run.py --fast --quiet  # fast TDD loop (skips slow browser/launcher suites, buffers passing output)
 python tests/run.py -k ollama       # tests whose name contains "ollama"
 python tests/run.py --repeat 5      # run the suite 5 times: any random failure fails (flaky-test hunt)
 python tests/run.py --as mac        # pretend to be another machine: mac, mac-intel, linux, linux-arm
@@ -41,6 +42,8 @@ reason, and CI runs on all three OSes. `test_source_audit.py` guards what the co
 - `page_harness.js`: runs the setup page's real script under Node with a fake DOM, fetch, timers, clipboard and URL
   history, so page behaviour (screens, polling, Back/Forward, focus) is tested without a browser. The fake DOM follows
   the real one where it matters (`append(null)` shows "null"). Skipped, with a reason, if Node is not installed.
+- `subpages_harness.js`: runs the `ui/tasks/` and `ui/translation/` scripts under Node with a fake DOM, fetch, and
+  `localStorage`, so subpage logic is also verified locally without Playwright.
 - `browser_check.js` (driven by `test_browser.py`): the real page and real server in Chromium via Playwright, at
   360 / 768 / 1280 px in light and dark. Fails on sideways scrolling, script errors, "null"/"undefined" on screen,
   buttons without a name, tap targets under 32 px on phones; walks choose -> download -> copy, and browser history.

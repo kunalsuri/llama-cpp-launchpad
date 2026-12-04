@@ -138,6 +138,13 @@ class TestDatesAndState(Base):
         self.assertEqual(ms.state_get("k"), "v")
         self.assertEqual(ms.state_int("k"), 0)         # not a number: 0, no crash
 
+    def test_state_update_creates_missing_parent_directory(self):
+        nested = self.tmp / "nested" / "dir" / "state"
+        with mock.patch.dict(os.environ, {"STATE_FILE": str(nested)}):
+            ms.state_set("a", 1)
+            self.assertEqual(ms.state_get("a"), "1")
+            self.assertTrue(nested.is_file())
+
 
 class TestFit(Base):
     def test_cpu_budget(self):

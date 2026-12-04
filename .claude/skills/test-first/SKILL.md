@@ -1,14 +1,14 @@
 ---
 name: test-first
-description: Make a change in this repo the way CLAUDE.md requires - red, green, refactor with tests/run.py. Use when adding a feature, fixing a bug, or touching utils/, scripts/ or ui/.
+description: Make a change in this repo the way AGENTS.md requires - red, green, refactor with tests/run.py. Use when adding a feature, fixing a bug, or touching utils/, scripts/ or ui/.
 ---
 
 # Test-first change
 
-Follow this loop. The rules referenced are the numbered rules in `CLAUDE.md`.
+Follow this loop. The rules referenced are the numbered rules in `AGENTS.md`.
 
 1. **Find the test file.** Every `utils/<name>.py` has `tests/test_<name>.py`. Page behaviour is tested with
-   `tests/page_harness.js`, not by grepping the HTML (rule 4).
+   `tests/page_harness.js` and `tests/subpages_harness.js`, not by grepping the HTML (rule 4).
 2. **Red.** Write the test first. For a bug, it must reproduce the bug. Run
    `python tests/run.py -k <part of the test name>` and confirm it fails *for the right reason* (rule 1).
    A test that passes on its first run proves nothing: say so if one does.

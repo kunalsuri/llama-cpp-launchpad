@@ -196,6 +196,17 @@ class TestSourceAudit(unittest.TestCase):
         self.assertNotRegex(text, r"(write_text|write_bytes|os\.replace|shutil|unlink|os\.remove|rmdir|subprocess"
                                   r"|urllib|http\.client|run_cmd)")
 
+    def test_hf_radar_only_talks_to_hf_and_writes_inside_history_dir(self):
+        """hf_radar.py talks only to huggingface.co via http_json (GET only, no personal data) and writes only
+        snapshot/history files inside history_dir(). No deletes or subprocesses."""
+        text = (UTILS / "hf_radar.py").read_text(encoding="utf-8")
+        self.assertEqual(text.count("urllib.request.urlopen("), 1, "only http_json opens network connections")
+        self.assertNotRegex(text, r"urlopen\([^)]*data=", "no request bodies are sent")
+        self.assertNotRegex(text, r"(getpass|gethostname|getlogin|node\(\)|platform\.(node|uname)|os\.environ\.copy|getnode|socket)")
+        self.assertNotRegex(text, r"(subprocess|run_cmd|shutil|unlink|os\.remove|rmdir|rmtree)")
+        self.assertEqual(re.findall(r"\.open\(([^)]*)\)", text), ['"a", encoding="utf-8"'])
+        self.assertEqual(re.findall(r"([a-z_]+)\.write_text\(", text), ["prev_file", "snap_file", "latest_file"])
+
     def test_no_obfuscation(self):
         for path in SOURCES:
             text = path.read_text(encoding="utf-8")
