@@ -517,7 +517,15 @@ class ChatServer:
         return str(self.environ.get("EXTRA_ARGS") or "").split()
 
     def refusal(self) -> str:
-        """Why EXTRA_ARGS may not be used (unsafe_extra), or ""."""
+        """Why EXTRA_ARGS may not be used (unsafe_extra), or "".
+        Chat-server only (the serve scripts add no key): when the launcher gives llama-server its own --api-key, a
+        user --api-key / --api-key-file would override it and the guard would get 401, even with LP_ALLOW_ANY_ARGS=1."""
+        if self.key_wanted():
+            for arg in self.extra():
+                flag = arg.partition("=")[0].replace("_", "-")
+                if flag in ("--api-key", "--api-key-file"):
+                    return (f"EXTRA_ARGS contains {flag}, but the launcher manages llama-server's password itself "
+                            "(a fresh one every run, used by the guarded address). Remove it from EXTRA_ARGS.")
         return unsafe_extra(self.extra(), self.environ)
 
     def shown(self, argv: list) -> str:
@@ -607,9 +615,12 @@ class ChatServer:
         threading.Thread(target=self._watch, args=(proc, port, reader, ready), daemon=True).start()
         return 202, self.status()
 
-    def _drop_key(self, port: int) -> None:
-        """The server is gone: forget its key (a later server on the same port gets its own)."""
+    def _drop_key(self, port: int, proc) -> None:
+        """The server `proc` is gone: forget its key (a later server on the same port gets its own). A late caller
+        holding an older process changes nothing: the check and the clearing happen under one lock."""
         with self.lock:
+            if proc is not self.proc:
+                return
             if self.api_key and KEYS.get(port) == self.api_key:
                 del KEYS[port]
             self.api_key = ""
@@ -630,7 +641,7 @@ class ChatServer:
                     return
                 state = self.job.get("state")
             if code is not None:
-                self._drop_key(port)
+                self._drop_key(port, proc)
                 if reader is not None:
                     reader.join(10)                         # report the failure with llama-server's last words
                 if state in ("starting", "running"):
@@ -658,6 +669,6 @@ class ChatServer:
             except subprocess.TimeoutExpired:
                 proc.kill()
                 proc.wait(10)
-        self._drop_key(self.job.get("port") or 0)
+        self._drop_key(self.job.get("port") or 0, proc)
         self._set(state="stopped", exit_code=proc.poll())
         return self.status()
