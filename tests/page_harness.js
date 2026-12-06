@@ -1310,6 +1310,20 @@ Object.assign(scenarios, {
     if (!/no checksum/i.test(p.text("llama-body"))) return "no checksum note: " + p.text("llama-body");
   },
 
+  async "an install without a published checksum shows the warning as a visible notice, not a tooltip"() {
+    const warning = "WARNING: this build could not be verified against a published SHA-256; only its size was checked.";
+    const p = makePage({ hash: "#llama", routes: llamaRoutes({ infos: [job({ state: "done", path: "/p/proj/bin/llama-server",
+      version: "version: 1", checksum: "none-published", warning, shadowed: "" })] }) });
+    await p.start();
+    const notice = findEl(p.el("llama-body"), (e) => e.className === "notice warn" && e.text && e.text().includes("could not be verified"));
+    if (!notice) return "no warning notice: " + p.text("llama-body");
+    if (notice.getAttribute("title")) return "warning is only a tooltip";
+    const ok = makePage({ hash: "#llama", routes: llamaRoutes({ infos: [job({ state: "done", path: "/p/proj/bin/llama-server",
+      version: "version: 1", checksum: "verified", warning: "", shadowed: "" })] }) });
+    await ok.start();
+    if (/could not be verified|WARNING/.test(ok.text("llama-body"))) return "warning shown for a verified install: " + ok.text("llama-body");
+  },
+
   async "a failed install shows why, llama-server's output, and offers the CPU build"() {
     const posts = [];
     const failed = job({ state: "failed", error: "The downloaded Vulkan build did not start.", cpu_fallback: true,
