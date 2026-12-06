@@ -118,6 +118,42 @@ def code_lines(path):
     return out
 
 
+class TestExtraArgsRulesMatch(unittest.TestCase):
+    """serve.sh, serve.ps1 and chat_server.unsafe_extra are three copies of one rule. They must not drift apart."""
+
+    def lists(self):
+        text = lambda *p: (ROOT.joinpath(*p)).read_text(encoding="utf-8")      # noqa: E731
+        found = {
+            "chat_server.py": re.search(r'ALLOWED_FLAGS = frozenset\("""(.*?)"""\.split\(\)\)', text("utils", "chat_server.py"), re.S),
+            "serve.sh": re.search(r'(?m)^ALLOWED_FLAGS="(.*?)"$', text("scripts", "unix", "serve.sh"), re.S),
+            "serve.ps1": re.search(r"(?m)^\$AllowedFlags = '(.*?)'$", text("scripts", "win", "serve.ps1"), re.S),
+        }
+        for name, m in found.items():
+            self.assertIsNotNone(m, f"{name} has no allowlist")
+        return {name: m.group(1).split() for name, m in found.items()}
+
+    def test_the_allowlist_is_the_same_in_the_page_server_and_both_launchers(self):
+        lists = self.lists()
+        reference = sorted(lists["chat_server.py"])
+        self.assertGreater(len(reference), 150)
+        for name, flags in lists.items():
+            with self.subTest(name=name):
+                self.assertEqual(len(flags), len(set(flags)), f"{name}: a flag is listed twice")
+                self.assertEqual(sorted(flags), reference)
+
+    def test_the_download_rule_is_the_same_in_the_page_server_and_both_launchers(self):
+        """The same flags, in each language's own pattern syntax (a regex in Python and PowerShell, a case pattern
+        in bash): every one of these is a download flag everywhere."""
+        sh = (ROOT / "scripts" / "unix" / "serve.sh").read_text(encoding="utf-8")
+        ps = (ROOT / "scripts" / "win" / "serve.ps1").read_text(encoding="utf-8")
+        py = (ROOT / "utils" / "chat_server.py").read_text(encoding="utf-8")
+        for token in ("-mmu", "--mmproj-url", "--docker-repo", "--model-url", "--fim-qwen", "--gpt-oss", "--vision-gemma",
+                      "--embd-gemma"):
+            for name, text in (("serve.sh", sh), ("serve.ps1", ps), ("chat_server.py", py)):
+                with self.subTest(token=token, file=name):
+                    self.assertIn(token.lstrip("-"), text)
+
+
 class TestServeMenuSplitModels(unittest.TestCase):
     """A split model (-00001-of-00003.gguf ...) is ONE model that loads from its first part. The serve menu
     must list it once, and never list its other parts or a set that is missing a part."""
@@ -211,14 +247,43 @@ class TestServeMenuSplitModels(unittest.TestCase):
         rc, out = self.served(2, EXTRA_ARGS="-t 4 --host=localhost")
         self.assertTrue(next(line for line in out.splitlines() if "SERVED" in line).rstrip().endswith("-t 4 --host=localhost"))
 
+    def test_extra_args_outside_the_allowlist_are_refused_unless_any_args_is_on(self):
+        """Parity with chat_server.unsafe_extra: an allowlist of llama-server flags. LP_ALLOW_ANY_ARGS=1 lifts it, but
+        never the download refusal or the --host rule."""
+        for extra, flag in (("--path /tmp", "--path"), ("--path=/tmp", "--path"), ("-m other.gguf", "-m"),
+                            ("--api-key k", "--api-key"), ("--ssl_key_file k", "--ssl-key-file"),
+                            ("--tools all", "--tools"), ("-t 4 --mcp-servers-json x", "--mcp-servers-json"),
+                            ("--made-up-flag", "--made-up-flag")):
+            with self.subTest(extra=extra):
+                rc, out = self.served(2, EXTRA_ARGS=extra)
+                self.assertNotIn("SERVED", out)
+                self.assertNotEqual(rc, 0)
+                self.assertIn("LP_ALLOW_ANY_ARGS=1", out)
+                self.assertIn(f"contains {flag}", out)
+        for extra in ("-t 4 -c 2048 --temp 0.7 --seed -1 -lm mmap+mlock", "--ctx_size 2048 --flash-attn=on"):
+            with self.subTest(extra=extra):
+                rc, out = self.served(2, EXTRA_ARGS=extra)
+                self.assertIn("SERVED", out)
+                self.assertEqual(rc, 0)
+        rc, out = self.served(2, EXTRA_ARGS="--path /tmp -t 4", LP_ALLOW_ANY_ARGS="1")
+        self.assertTrue(next(line for line in out.splitlines() if "SERVED" in line).rstrip().endswith("--path /tmp -t 4"))
+        for extra, env in (("-hf org/model", {}), ("--mmproj-url x", {}), ("--host 0.0.0.0", {})):
+            with self.subTest(extra=extra, still_refused=True):
+                rc, out = self.served(2, EXTRA_ARGS=extra, LP_ALLOW_ANY_ARGS="1", **env)
+                self.assertNotIn("SERVED", out)
+                self.assertNotEqual(rc, 0)
+
     def test_extra_args_are_passed_exactly_as_checked(self):
         """No second expansion at launch: with a file named --host in the folder, "--h*" must not become --host."""
         here = self.models.parent / "cwd"
         here.mkdir()
         (here / "--host").write_text("", encoding="utf-8")
-        rc, out = self.served(2, cwd=str(here), EXTRA_ARGS="--h* 0.0.0.0")
+        rc, out = self.served(2, cwd=str(here), EXTRA_ARGS="--h* 0.0.0.0", LP_ALLOW_ANY_ARGS="1")
         served = next(line for line in out.splitlines() if "SERVED" in line)
         self.assertTrue(served.rstrip().endswith("--h* 0.0.0.0"), served)
+        rc, out = self.served(2, cwd=str(here), EXTRA_ARGS="-t *")        # an allowed flag with a glob as its value
+        served = next(line for line in out.splitlines() if "SERVED" in line)
+        self.assertTrue(served.rstrip().endswith("-t *"), served)
 
     def test_the_settings_saved_for_a_model_are_used_before_extra_args(self):
         """The setup page remembers a model's settings; the serve scripts ask model_setup.py --profile-args for them

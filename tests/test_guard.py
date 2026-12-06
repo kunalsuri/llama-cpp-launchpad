@@ -500,6 +500,18 @@ class TestAuditProxy(GuardBase):
         act = self.wait_activity()
         self.assertEqual(act["findings"][0]["id"], "pipe-to-shell")
 
+    def test_the_upstream_gets_llama_servers_own_key_not_the_clients(self):
+        """llama-server runs with its own --api-key: the proxy sends that one, so clients keep using any placeholder
+        key (sk-local) on the guarded address and the client's own header never reaches llama-server."""
+        self.proxy.upstream_key = "the-run-key"
+        self.assertEqual(self.post({"model": "m", "messages": []})[0], 200)
+        self.assertEqual(Upstream.seen[-1][1], "Bearer the-run-key")
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        conn.request("POST", "/v1/chat/completions", body=b'{"model": "m"}', headers={"Content-Type": "application/json"})
+        self.assertEqual(conn.getresponse().status, 200)
+        conn.close()
+        self.assertEqual(Upstream.seen[-1][1], "Bearer the-run-key", "also for a client that sent no key")
+
     def test_a_streamed_reply_is_passed_on_as_it_comes_and_checked_at_the_end(self):
         status, ctype, body = self.post({"model": "m", "messages": [], "stream": True})
         self.assertEqual(status, 200)
