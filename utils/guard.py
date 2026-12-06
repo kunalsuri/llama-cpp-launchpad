@@ -54,7 +54,7 @@ MAX_EVENTS, MAX_ACTIVITY = 500, 100
 BLOCK_AT = SEVERITIES[0]          # block mode stops a tool call with a finding of this (the highest) severity
 MODES = ("log", "block")          # LP_GUARD_MODE; "ask the user first" is planned, not built (docs/guides/security.md)
 LINE_MAX = 4000                   # longest stretch of text one rule is run over at a time
-LINE_OVERLAP = 400                # windows overlap by this much, more than any bounded span plus its tokens
+LINE_OVERLAP = 1000               # windows overlap by this much: more than the longest match of any rule (a test checks)
 MAX_SCAN = 2_000_000              # characters of one reply that are checked
 MAX_BODY = 64 * 1024 * 1024       # agents send whole files as context; anything bigger is refused
 CHUNK = 65536                     # rule 9: write in small chunks
@@ -226,7 +226,11 @@ def scan(text: str, where: str, rules: list) -> list:
     for r in rules:
         m = None
         for a, b in spans if where in r["where"] else ():
-            m = r["rx"].search(text, a, b)
+            # Look past the window's end, so `$`, `\b` and lookaheads see the real text, not an artificial end. A
+            # match is wider than LINE_OVERLAP nowhere, so one starting before b ends before the extended end.
+            m = r["rx"].search(text, a, min(len(text), b + LINE_OVERLAP))
+            if m and m.start() >= b:
+                m = None                    # starts in the next window: found there, with its own surroundings
             if m:
                 break
         if m:
@@ -305,6 +309,7 @@ def parse_stream(body: bytes) -> tuple:
 
 
 TOO_LONG = {"id": "too-long", "tool": "", "what": "The reply is longer than the guard can check, so it cannot be shown to be safe"}
+TOO_LONG_CALL = {"id": "too-long", "tool": "", "what": "The tool call is too long to check, so it cannot be shown to be safe"}
 
 
 def blocked_text(f: dict) -> str:
@@ -541,8 +546,13 @@ class Guard:
     def blocking(self, calls: list) -> list:
         """Block mode: the findings in these tool calls that have the highest severity (BLOCK_AT), each with the
         tool's name. Empty: the calls may go on."""
-        return [dict(f, tool=c["name"]) for c in calls for f in scan(_call_text(c), "output", self.rules)
-                if f["severity"] == BLOCK_AT]
+        hits = []
+        for c in calls:
+            text = _call_text(c)
+            if len(text) > MAX_SCAN:        # scan() reads only the start: the rest cannot be shown to be safe
+                hits.append(dict(TOO_LONG_CALL, tool=c["name"]))
+            hits += [dict(f, tool=c["name"]) for f in scan(text, "output", self.rules) if f["severity"] == BLOCK_AT]
+        return hits
 
     def review(self, path: str, request: bytes, reply: bytes, streamed: bool, truncated: bool = False,
                blocked=None) -> dict:
@@ -746,7 +756,7 @@ def _proxy_handler(proxy: AuditProxy):
             cap = MAX_SCAN * 4
             length = reply.getheader("Content-Length")
             if streamed and length is None:
-                return self.relay_stream_checked(reply, kept, blocked, model, cap)
+                return self.relay_stream_checked(reply, kept, cut, blocked, model, cap)
             body = bytearray()
             while len(body) <= cap:
                 data = reply.read(CHUNK)
@@ -772,23 +782,27 @@ def _proxy_handler(proxy: AuditProxy):
                 self.wfile.write(payload[i:i + CHUNK])
             self.wfile.flush()
 
-        def relay_stream_checked(self, reply, kept: bytearray, blocked: list, model: str, cap: int) -> None:
+        def relay_stream_checked(self, reply, kept: bytearray, cut: list, blocked: list, model: str, cap: int) -> None:
             self.open_stream(reply)
             pending, held, holding = bytearray(), bytearray(), False
             while True:
                 data = reply.read1(CHUNK)
                 if not data:
                     break
-                kept += data[:max(cap - len(kept), 0)]
+                room = max(cap - len(kept), 0)
+                kept += data[:room]
+                cut[0] = cut[0] or len(data) > room
+                scan_from = max(len(pending) - 3, 0)         # a blank line cut across two reads
                 pending += data
-                while (m := SSE_END.search(pending)):
+                while (m := SSE_END.search(pending, scan_from)):
                     event, pending = bytes(pending[:m.end()]), pending[m.end():]
+                    scan_from = 0
                     holding = holding or _has_tool_call(event)
                     if holding:
                         held += event
                     else:
                         self.write_chunked(event)
-                if holding and len(held) + len(pending) > cap:
+                if len(held) + len(pending) > cap:          # held or not: never let one unfinished event grow unbounded
                     blocked.append(TOO_LONG)
                     break
             if not blocked and holding:

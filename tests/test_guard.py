@@ -247,6 +247,44 @@ class TestRules(unittest.TestCase):
                 text = "x" * pad + " " + attack + " " + "y" * 9000
                 self.assertIn("pipe-to-shell", [f["id"] for f in guard.scan(text, "output", rules)])
 
+    def test_a_safe_path_cut_by_a_window_edge_is_not_a_wipe(self):
+        """A window's end is not the end of the text: `/` of `/tmp/build-cache` sitting exactly at the cut must not
+        satisfy `rm -rf /$`."""
+        rules = guard.load_rules()
+        for tail in ("/tmp/build-cache", "/tmp/x y", "/é"):
+            for back in (0, 1, 2):
+                with self.subTest(tail=tail, back=back):
+                    pad = guard.LINE_MAX - len("rm -rf /") - back
+                    text = " " * pad + "rm -rf " + tail
+                    self.assertEqual([f["id"] for f in guard.scan(text, "output", rules)
+                                      if f["id"] == "wipe"], [])
+        real = " " * (guard.LINE_MAX - len("rm -rf /")) + "rm -rf /"
+        self.assertIn("wipe", [f["id"] for f in guard.scan(real, "output", rules)], "a real wipe at the end still hits")
+        real = " " * (guard.LINE_MAX - len("rm -rf /")) + "rm -rf / --no-preserve-root"
+        self.assertIn("wipe", [f["id"] for f in guard.scan(real, "output", rules)])
+
+    def test_the_overlap_is_wider_than_the_longest_match_of_every_rule(self):
+        """A match wider than the overlap can sit across two windows and be in neither. Every rule must have a bounded
+        longest match (a `+` or `*` on whitespace or words has none), narrower than LINE_OVERLAP."""
+        import re
+        parse = getattr(re, "_parser", None) or __import__("sre_parse")
+        for r in guard.load_rules():
+            with self.subTest(rule=r["id"]):
+                widest = parse.parse(r["pattern"]).getwidth()[1]
+                self.assertLess(widest, guard.LINE_OVERLAP, f"{r['id']} can match {widest} characters")
+
+    def test_a_match_as_wide_as_a_rule_allows_is_found_wherever_the_cut_falls(self):
+        rules = guard.load_rules()
+        command = "Remove-Item " + "a" * 198 + " -Recurse " + "b" * 199 + " ~"
+        self.assertGreaterEqual(len(command), 400)
+        step = guard.LINE_MAX - guard.LINE_OVERLAP
+        starts = {3580, step - 20, guard.LINE_MAX - len(command) // 2}
+        starts |= set(range(guard.LINE_MAX - len(command) - 30, guard.LINE_MAX + 5, 23))
+        for start in sorted(starts):
+            with self.subTest(start=start):
+                text = " " * start + command + " " * 3000
+                self.assertIn("wipe", [f["id"] for f in guard.scan(text, "output", rules)])
+
     def test_a_finding_in_a_long_line_keeps_the_text_around_it(self):
         rules = guard.load_rules()
         found = guard.scan("z" * 9000 + " rm -rf ~ " + "z" * 9000, "output", rules)
@@ -552,7 +590,19 @@ class Upstream(BaseHTTPRequestHandler):
         ask = json.loads(raw)
         if ask.get("x_command"):                     # a reply that calls bash with this command
             return self.tool_reply(ask["x_command"], bool(ask.get("stream")))
-        if ask.get("x_slow"):                        # live text, then a wait: is the first piece passed on at once?
+        if ask.get("x_noblank"):                     # one endless-looking data line, never a blank line after it
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            try:
+                self.wfile.write(b"data: ")
+                for _ in range(200):
+                    self.wfile.write(b"a" * 1000)
+                    self.wfile.flush()
+            except OSError:
+                pass                                 # the guard stopped reading: that is the point
+            return
+        if ask.get("x_slow"):                      # live text, then a wait: is the first piece passed on at once?
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.end_headers()
@@ -849,6 +899,42 @@ class TestBlockMode(GuardBase):
         status, _, body = self.ask(x_command="ls -la", stream=True)
         self.assertNotIn(b'"arguments"', body)
         self.assertEqual(len(self.events("blocked")), 2)
+
+    def test_a_tool_call_too_long_to_scan_is_blocked_not_forwarded_unchecked(self):
+        """Only the first MAX_SCAN characters are scanned: a long comment must not push `rm -rf ~` past them."""
+        self.patch_scan(300)
+        command = "#" + "x" * 350 + "\nrm -rf ~"
+        for stream in (False, True):
+            with self.subTest(stream=stream):
+                status, _, body = self.ask(x_command=command, stream=stream)
+                self.assertNotIn(b"rm -rf", body)
+                self.assertNotIn(b"tool_calls", body)
+                self.assertIn(b"too long", body.lower())
+        blocked = self.events("blocked")
+        self.assertEqual([e["finding"]["id"] for e in blocked], ["too-long", "too-long"])
+        self.assertEqual(blocked[0]["finding"]["tool"], "bash")
+        short = self.g.blocking([{"name": "bash", "args": json.dumps({"command": "ls"})}])
+        self.assertEqual(short, [])
+
+    def patch_scan(self, size):
+        old = guard.MAX_SCAN
+        guard.MAX_SCAN = size
+        self.addCleanup(setattr, guard, "MAX_SCAN", old)
+
+    def test_a_streamed_line_without_a_blank_line_is_cut_off_at_the_limit(self):
+        """Before the first tool call nothing was held, so `pending` grew without limit and was rescanned each read."""
+        self.patch_scan(16)                          # keeps (and holds) at most 64 bytes
+        status, _, body = self.ask(x_noblank=True, stream=True)
+        self.assertNotIn(b"aaaa", body, "the oversized line is not passed on")
+        self.assertEqual([e["finding"]["id"] for e in self.events("blocked")], ["too-long"])
+
+    def test_a_streamed_text_reply_longer_than_the_guard_keeps_is_said_to_be_cut(self):
+        self.patch_scan(16)
+        status, _, body = self.ask(stream=True)
+        self.assertIn(b"lo", body)
+        act = self.g.status()["activity"][-1]
+        self.assertTrue(act["truncated"])
+        self.assertTrue([e for e in self.events("agent") if "only the first part" in e["text"]])
 
     def test_log_mode_still_relays_a_dangerous_tool_call(self):
         self.g.mode = "log"
