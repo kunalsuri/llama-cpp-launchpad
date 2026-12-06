@@ -126,8 +126,19 @@ DOWNLOAD_ERRORS = {
     "checksum": "The downloaded file does not match the SHA-256 checksum Hugging Face publishes, so it was not kept. "
                 "Press Try again to download it from the start.",
 }
-CSP = ("default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
-       "img-src data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+# Scripts run only with the per-response nonce (see page_with_nonce): no inline handlers, no eval, nothing injected
+# can run. style-src keeps 'unsafe-inline' on purpose: the pages use inline style="" attributes and CSS cannot run
+# code here, so the risk is lower; the cost of removing them is not worth it.
+CSP_TEMPLATE = ("default-src 'none'; script-src {script}; style-src 'unsafe-inline'; "
+                "img-src data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+CSP = CSP_TEMPLATE.format(script="'none'")             # answers that are not pages run no script at all
+
+
+def page_with_nonce(path: Path) -> tuple[bytes, str]:
+    """-> (the page with a fresh nonce on its <script> tags, the CSP that allows exactly those scripts)."""
+    nonce = secrets.token_urlsafe(18)
+    html = re.sub(rb"<script(?=[\s>])", f'<script nonce="{nonce}"'.encode(), path.read_bytes())
+    return html, CSP_TEMPLATE.format(script=f"'nonce-{nonce}'")
 
 
 def find_program(tool: dict, program: str, probe) -> tuple:
@@ -940,14 +951,14 @@ def make_handler(app: App):
             host = (self.headers.get("Host") or "").rsplit(":", 1)
             return host[0] in ("127.0.0.1", "localhost") and (len(host) == 2 and host[1] == str(self.server.server_address[1]))
 
-        def send(self, code: int, body: bytes, ctype: str) -> None:
+        def send(self, code: int, body: bytes, ctype: str, csp: str = CSP) -> None:
             self.send_response(code)
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("X-Frame-Options", "DENY")
-            self.send_header("Content-Security-Policy", CSP)
+            self.send_header("Content-Security-Policy", csp)
             self.send_header("Referrer-Policy", "no-referrer")
             self.end_headers()
             self.wfile.write(body)
@@ -965,14 +976,21 @@ def make_handler(app: App):
             use = use if use in USES else "chat"
             if url.path == "/":
                 try:
-                    return self.send(200, PAGE.read_bytes(), "text/html; charset=utf-8")
+                    html, csp = page_with_nonce(PAGE)
+                    return self.send(200, html, "text/html; charset=utf-8", csp)
                 except OSError:
                     return self.reply(500, {"error": "ui/setup/index.html is missing"})
             if url.path == "/guard":
                 try:
-                    return self.send(200, GUARD_PAGE.read_bytes(), "text/html; charset=utf-8")
+                    html, csp = page_with_nonce(GUARD_PAGE)
+                    return self.send(200, html, "text/html; charset=utf-8", csp)
                 except OSError:
                     return self.reply(500, {"error": "ui/guard/index.html is missing"})
+            # GETs that ask the network or write caches are not safe to leave open: a web page can fire a GET with
+            # <img src>. They need the page token (which only a script that read /api/state has), like a POST.
+            if (url.path in ("/api/more", "/api/llama") or (url.path == "/api/radar" and (q.get("sync") or ["0"])[0] == "1")) \
+                    and not secrets.compare_digest(self.headers.get("X-LP-Token") or "", app.token):
+                return self.reply(403, {"error": "forbidden"})
             if url.path == "/api/guard":
                 return self.reply(200, app.guard_status())
             if url.path == "/api/state":

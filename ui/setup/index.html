@@ -780,7 +780,9 @@ async function goHome() {
 }
 
 async function api(path, body) {
-  const opts = body ? { method: "POST", headers: { "Content-Type": "application/json", "X-LP-Token": S.token }, body: JSON.stringify(body) } : {};
+  // The token goes on every request: the GETs that ask the network (/api/more, /api/llama, /api/radar?sync=1) need it too.
+  const opts = body ? { method: "POST", headers: { "Content-Type": "application/json", "X-LP-Token": S.token }, body: JSON.stringify(body) }
+    : { headers: { "X-LP-Token": S.token || "" } };
   const r = await fetch(path, opts);
   return r.json();
 }
