@@ -91,11 +91,54 @@ class Base(unittest.TestCase):
 
 class TestCommand(Base):
     def test_same_arguments_as_the_serve_scripts_with_port_and_extra_args_from_the_environment(self):
-        """serve.sh and serve.ps1 run: llama-server -m MODEL --port PORT, then EXTRA_ARGS split on whitespace."""
+        """serve.sh and serve.ps1 run: llama-server -m MODEL --host 127.0.0.1 --port PORT, then EXTRA_ARGS split on
+        whitespace."""
         self.env.update(PORT="9123", EXTRA_ARGS="  -t 8   -c 8192 ")
         argv, port = self.cs.command(self.model)
-        self.assertEqual(argv, SERVER + ["-m", str(self.model), "--port", "9123", "-t", "8", "-c", "8192"])
+        self.assertEqual(argv, SERVER + ["-m", str(self.model), "--host", "127.0.0.1", "--port", "9123",
+                                         "-t", "8", "-c", "8192"])
         self.assertEqual(port, 9123)
+
+    def test_the_host_is_always_this_computer_only(self):
+        """llama-server's default host is not ours to rely on: it is always passed, so another build or a changed
+        default cannot open the model to the network."""
+        argv, _ = self.cs.command(None)
+        self.assertEqual(argv[argv.index("--host") + 1], "127.0.0.1")
+
+
+class TestUnsafeExtraArgs(Base):
+    """EXTRA_ARGS come last, so they win. Flags that open llama-server to the network, or make it download a model
+    by itself (no SHA-256 check, no record), are refused with the reason, never dropped silently."""
+
+    def test_safe_extra_args_are_accepted(self):
+        for extra in ("", "-t 8 -c 8192", "--host 127.0.0.1", "--host=localhost", "--host ::1", "--api-key abc"):
+            with self.subTest(extra=extra):
+                self.assertEqual(chat_server.unsafe_extra(extra.split(), {}), "")
+
+    def test_a_network_host_is_refused_unless_allowed(self):
+        for extra in ("--host 0.0.0.0", "--host=0.0.0.0", "--host 192.168.1.20", "--host ::", "--host"):
+            with self.subTest(extra=extra):
+                why = chat_server.unsafe_extra(extra.split(), {})
+                self.assertIn("LP_ALLOW_LAN=1", why)
+                self.assertIn("other computers", why)
+        self.assertEqual(chat_server.unsafe_extra(["--host", "0.0.0.0"], {"LP_ALLOW_LAN": "1"}), "")
+
+    def test_flags_that_download_by_themselves_are_refused(self):
+        for flag in ("-hf", "-hfr", "--hf-repo", "--hf-repo=x/y", "-hff", "--hf-file", "-hfd", "--hf-token",
+                     "-mu", "--model-url", "-dr", "--docker-repo"):
+            with self.subTest(flag=flag):
+                why = chat_server.unsafe_extra([flag, "x"], {"LP_ALLOW_LAN": "1"})
+                self.assertIn(flag.split("=")[0], why)
+                self.assertIn("download", why)
+
+    def test_preview_and_start_refuse_unsafe_extra_args(self):
+        self.env["EXTRA_ARGS"] = "--host 0.0.0.0"
+        p = self.cs.preview(self.model, check_port=False)
+        self.assertIn("LP_ALLOW_LAN=1", p["refused"])
+        code, body = self.cs.start(self.model, "My Model")
+        self.assertEqual(code, 409)
+        self.assertIn("LP_ALLOW_LAN=1", body["error"])
+        self.assertEqual(self.cs.status()["state"], "idle", "nothing was started")
 
     def test_defaults_to_port_8080_like_the_serve_scripts(self):
         self.env.clear()
@@ -119,7 +162,7 @@ class TestCommand(Base):
                 shown = cs.preview(model, check_port=False)["cmd"]
                 self.assertTrue(shown.startswith("llama-server -m "), shown)
                 self.assertIn(expect, shown)
-                self.assertTrue(shown.endswith("--port 8080"), shown)
+                self.assertTrue(shown.endswith("--host 127.0.0.1 --port 8080"), shown)
 
     def test_no_llama_server_means_no_command(self):
         """Rule 3: never show a command whose program was not found."""

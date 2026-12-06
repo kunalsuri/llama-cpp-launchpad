@@ -155,18 +155,19 @@ class TestServeMenuSplitModels(unittest.TestCase):
                                    encoding="utf-8")
             self.server.chmod(0o755)
 
-    def serve(self, choice, ui="default", stdin_extra=""):
+    def serve(self, choice, ui="default", stdin_extra="", **extra_env):
         scripts = ROOT / "scripts"
         if sys.platform == "win32":
             cmd = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(scripts / "win" / "serve.ps1")]
         else:
             cmd = ["bash", str(scripts / "unix" / "serve.sh")]
         env = dict(os.environ, MODELS_DIR=str(self.models), LLAMA_SERVER=str(self.server), KILL_EXISTING="0",
-                   OPEN_BROWSER="0", CHECK_DAYS="0", UI=ui, EXTRA_ARGS="", STATE_FILE=str(self.state))
+                   OPEN_BROWSER="0", CHECK_DAYS="0", UI=ui, EXTRA_ARGS="", STATE_FILE=str(self.state), LP_ALLOW_LAN="")
+        env.update(extra_env)
         return subprocess.run(cmd, input=f"{choice}\n{stdin_extra}", env=env, capture_output=True, text=True, timeout=120)
 
-    def served(self, choice, ui="default", stdin_extra=""):
-        done = self.serve(choice, ui, stdin_extra)
+    def served(self, choice, ui="default", stdin_extra="", **extra_env):
+        done = self.serve(choice, ui, stdin_extra, **extra_env)
         return done.returncode, (done.stdout + done.stderr)
 
     def test_a_vision_projector_is_loaded_with_its_model_and_never_listed_as_one(self):
@@ -187,6 +188,26 @@ class TestServeMenuSplitModels(unittest.TestCase):
         _, out = self.served(1)
         self.assertNotIn("--mmproj", next(line for line in out.splitlines() if "SERVED" in line),
                          "a model from another repo does not get this projector")
+
+    def test_the_server_listens_on_this_computer_only(self):
+        """Same command as the setup page (chat_server.command): --host 127.0.0.1 is always passed."""
+        _, out = self.served(2)
+        served = next(line for line in out.splitlines() if "SERVED" in line)
+        self.assertIn("--host 127.0.0.1 --port 8080", served)
+
+    def test_unsafe_extra_args_are_refused_with_the_reason(self):
+        """Parity with chat_server.unsafe_extra: a network --host (unless LP_ALLOW_LAN=1) and flags that make
+        llama-server download by itself stop the launcher before anything starts, with a non-zero status."""
+        for extra in ("--host 0.0.0.0", "--host=192.168.1.5", "-hf org/model", "--model-url x"):
+            with self.subTest(extra=extra):
+                rc, out = self.served(2, EXTRA_ARGS=extra)
+                self.assertNotIn("SERVED", out)
+                self.assertNotEqual(rc, 0)
+                self.assertIn("EXTRA_ARGS", out)
+        rc, out = self.served(2, EXTRA_ARGS="--host 0.0.0.0", LP_ALLOW_LAN="1")
+        self.assertIn("SERVED", out)
+        rc, out = self.served(2, EXTRA_ARGS="-t 4 --host=localhost")
+        self.assertTrue(next(line for line in out.splitlines() if "SERVED" in line).rstrip().endswith("-t 4 --host=localhost"))
 
     def test_the_settings_saved_for_a_model_are_used_before_extra_args(self):
         """The setup page remembers a model's settings; the serve scripts ask model_setup.py --profile-args for them

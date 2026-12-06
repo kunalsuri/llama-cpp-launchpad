@@ -26,6 +26,29 @@ $OpenBrowser  = Get-Setting 'OPEN_BROWSER' '1'
 $ExtraArgs    = Get-Setting 'EXTRA_ARGS' ''
 $UiChoice     = (Get-Setting 'UI' '').ToLower()
 
+# --- Guard rails on EXTRA_ARGS (same rules as utils/chat_server.py unsafe_extra) --------------------------------
+# llama-server always listens on this computer only (--host 127.0.0.1 below). EXTRA_ARGS come last and would win,
+# so a network --host (unless LP_ALLOW_LAN=1) and flags that make llama-server download a model by itself are refused.
+$extraList = @($ExtraArgs -split '\s+' | Where-Object { $_ })
+for ($i = 0; $i -lt $extraList.Count; $i++) {
+    $a = $extraList[$i]
+    $flag = ($a -split '=', 2)[0]
+    if ($flag -cmatch '^(-hf[a-z]*|--hf-[a-z-]+|-mu|--model-url|-dr|--docker-repo)$') {
+        Write-Host "EXTRA_ARGS contains $flag, which makes llama-server download a model by itself (no SHA-256 check). Download models with the setup page instead." -ForegroundColor Red
+        exit 2
+    }
+    if ($flag -ceq '--host' -and (Get-Setting 'LP_ALLOW_LAN' '') -ne '1') {
+        if ($a -ne $flag) { $value = ($a -split '=', 2)[1] }
+        elseif ($i + 1 -lt $extraList.Count) { $value = $extraList[$i + 1] }
+        else { $value = '' }
+        if (@('127.0.0.1', 'localhost', '::1') -notcontains $value) {
+            if (-not $value) { $value = '(nothing given)' }
+            Write-Host "EXTRA_ARGS asks llama-server to listen on $value, which lets other computers on your network use the model, with no password. Remove --host from EXTRA_ARGS, or set LP_ALLOW_LAN=1 if you really want that." -ForegroundColor Red
+            exit 2
+        }
+    }
+}
+
 # --- Locate llama-server -----------------------------------------------------
 function Find-LlamaServer {
     $override = Get-Setting 'LLAMA_SERVER' ''
@@ -244,7 +267,7 @@ if ($OpenBrowser -eq '1') {
     } -ArgumentList $Url | Out-Null
 }
 
-$serverArgs = @('-m', $model.FullName, '--port', $Port)
+$serverArgs = @('-m', $model.FullName, '--host', '127.0.0.1', '--port', $Port)
 if ($UiMode -ne 'default') {      # translation, tasks: a page of this project, served with --path
     $uiDir = Join-Path (Join-Path $RootDir 'ui') $UiMode
     if (Test-Path (Join-Path $uiDir 'index.html')) {
