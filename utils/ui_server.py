@@ -267,6 +267,9 @@ class App:
                 self.guard.record("info", "session", f"Watching llama-server (process {pid}), {c.get('model') or 'a model'}.")
                 if c.get("model_path"):
                     self.guard.check_model(Path(c["model_path"]))
+                else:                       # All my models (router mode): an older file's result must not stay up
+                    self.guard.clear_model("All my models is running: the chat templates of those model files were "
+                                           "not checked. Start one model on its own to check its template.")
                 proxy = guard.AuditProxy(self.guard, c["port"])
                 if proxy.start(c["port"] + 1 if c["port"] < 65535 else 0):
                     self.guard_proxy = proxy
@@ -285,7 +288,7 @@ class App:
                 "chat": {k: c.get(k) for k in ("state", "pid", "port", "model", "url")},
                 "proxy": {"port": proxy, "url": f"http://127.0.0.1:{proxy}/v1"} if proxy else None,
                 "verify": guard.verify_commands(self.probe.system, self.guard_pid) if self.guard_pid else [],
-                "facts": guard.FACTS, "log_check": {"ok": ok, "lines": lines, "why": why}}
+                "facts": guard.FACTS, "log_check": {"ok": ok, "lines": lines, "why": why, "limit": guard.LOG_LIMIT}}
 
     # --- read-only answers ------------------------------------------------------------------------
     def state(self) -> dict:
@@ -495,6 +498,8 @@ class App:
         if c.get("state") != "running":
             return {"error": "Start a chat (or All my models) first: other programs connect to the running llama-server."}
         names = c.get("router") or [Path(c.get("model_path") or "local").stem]
+        if c.get("pid") != self.guard_pid:  # running before the watch thread's next round: guard it now
+            self.guard_tick()
         guarded = self.guard_proxy.port if self.guard_proxy is not None else 0
         return {"clients": clients.snippets(c["port"], names, self.probe.system, self.probe.which, guarded=guarded)}
 

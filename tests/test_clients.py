@@ -103,6 +103,12 @@ class TestOpenCode(unittest.TestCase):
         _, cfg = self.config(models=['odd"name\\x', "b"])
         self.assertEqual(list(cfg["provider"]["launchpad"]["models"]), ['odd"name\\x', "b"])
 
+    def test_model_names_with_control_characters_stay_valid_json(self):
+        """A file name on Unix may hold a newline or a tab."""
+        names = ["two\nlines", "tab\there", "bell\x07\x1f"]
+        _, cfg = self.config(models=names)
+        self.assertEqual(list(cfg["provider"]["launchpad"]["models"]), names)
+
     def test_the_guarded_address_is_offered_to_any_openai_program_too(self):
         r = by_id(clients.snippets(8080, ["m"], "Linux", lambda n: "", guarded=8081))["openai"]
         self.assertIn("http://127.0.0.1:8081/v1", r["text"])

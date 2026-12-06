@@ -13,8 +13,9 @@ A model file cannot act by itself: it turns text into more text. What can act is
             hidden instructions, web addresses and invisible characters.
 
 What it records goes to the page and to a log file (LP_GUARD_LOG, default .launchpad-guard.log in the project). Each
-log line carries a SHA-256 of the line before it, so an edited or removed line shows (verify_log). That shows
-tampering; it cannot prevent someone with access to the files from rewriting the whole log.
+log line carries a SHA-256 of the line before it, so a line edited, or removed from the middle, shows (verify_log).
+Lines removed from the end, or the whole file, do not, and nothing stops someone with access to the files from
+rewriting the whole log (LOG_LIMIT).
 
 Limits, said plainly on the page too: the guard cannot see inside the model's weights, it matches known patterns,
 and programs that talk to llama-server directly (not through the guarded address) are not checked.
@@ -46,6 +47,7 @@ MAX_EVENTS, MAX_ACTIVITY = 500, 100
 MAX_SCAN = 2_000_000              # characters of one reply that are checked
 MAX_BODY = 64 * 1024 * 1024       # agents send whole files as context; anything bigger is refused
 CHUNK = 65536                     # rule 9: write in small chunks
+TIP_BYTES = 262144                # the end of the log read to find the last line's hash (log lines are far shorter)
 SNIPPET = 80                      # characters shown either side of a match
 UPSTREAM_TIMEOUT = 3600           # a long answer on a slow computer
 STATES = {"ESTAB": "ESTABLISHED", "LISTENING": "LISTEN", "UNCONN": ""}
@@ -137,7 +139,9 @@ def parse_netstat(out: str, pid: int) -> list:
 
 
 def connections(pid: int, system: str, which, run) -> tuple:
-    """-> (sockets of process pid, or None when no tool could tell; every place looked, hit or miss)."""
+    """-> (sockets of process pid, or None when no tool could tell; every place looked, hit or miss).
+    llama-server always holds its own listening socket, so a tool that reports none for it failed (timed out, was
+    refused, printed nothing): that is a miss, and the next tool is tried."""
     looked = []
     for name in (("netstat",) if system == "Windows" else ("lsof", "ss") if system == "Linux" else ("lsof",)):
         exe = which(name)
@@ -150,6 +154,10 @@ def connections(pid: int, system: str, which, run) -> tuple:
             conns = parse_ss(run([exe, "-tunapH"]), pid)
         else:
             conns = parse_netstat(run([exe, "-ano"]), pid)
+        if not conns:
+            looked.append(f"{name}: no socket of process {pid} reported, not even its own listening one, so the "
+                          "check did not work")
+            continue
         looked.append(f"{name}: {len(conns)} socket(s) of process {pid}")
         return conns, looked
     return None, looked
@@ -256,8 +264,8 @@ def parse_stream(body: bytes) -> tuple:
             for ch in (data.get("choices") or []) if isinstance(data, dict) else []:
                 delta = ch.get("delta") or {}
                 texts += [t for t in (delta.get("content"), ch.get("text")) if isinstance(t, str)]
-                for tc in delta.get("tool_calls") or []:
-                    slot = calls.setdefault(str(tc.get("index", 0)), {"name": "", "args": ""})
+                for tc in delta.get("tool_calls") or []:          # tool indexes count from 0 in each choice
+                    slot = calls.setdefault((str(ch.get("index", 0)), str(tc.get("index", 0))), {"name": "", "args": ""})
                     fn = tc.get("function") or {}
                     slot["name"] += fn.get("name") or "" if isinstance(fn.get("name"), str) else ""
                     slot["args"] += fn.get("arguments") if isinstance(fn.get("arguments"), str) else ""
@@ -268,23 +276,61 @@ def parse_stream(body: bytes) -> tuple:
     return "".join(texts), list(calls.values())
 
 
+def _strings(value) -> list:
+    """Every string inside decoded JSON, in order."""
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, dict):
+        value = list(value.values())
+    return [s for v in value for s in _strings(v)] if isinstance(value, list) else []
+
+
+def _call_text(call: dict) -> str:
+    """What a tool call asks for, as text the rules can read. Arguments are JSON ({"command": "rm -rf ~"}): their
+    string values are checked one per line, so quotes and escapes don't hide where a command ends. Arguments that are
+    not JSON are checked as they are."""
+    try:
+        values = _strings(json.loads(call["args"])) or [call["args"]]
+    except (ValueError, RecursionError):
+        values = [call["args"]]
+    return "\n".join([call["name"], *values])
+
+
 def _sha256(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+def _tip(tail: bytes) -> str:
+    """The hash on the last line of the log's end, or "" (an empty or unreadable log starts a new chain)."""
+    lines = tail.splitlines()
+    try:
+        entry = json.loads(lines[-1]) if lines else {}
+    except ValueError:
+        return ""
+    return entry.get("hash", "") if isinstance(entry, dict) and isinstance(entry.get("hash"), str) else ""
+
+
+LOG_LIMIT = ("This shows a line that was changed, or removed from the middle. It cannot show that the last lines, or "
+             "the whole file, were deleted: what is left is still an unbroken chain. Only a copy kept somewhere else "
+             "(or its last hash) shows that.")
+
+
 def verify_log(path) -> tuple:
     """-> (unbroken, lines checked, where it breaks). Each line holds the hash of the line before it ("prev") and
-    its own ("hash", over the rest of the line), so editing or removing a line breaks the chain from there."""
+    its own ("hash", over the rest of the line), so editing a line, or removing one from the middle, breaks the chain
+    from there. Removing lines from the end, or the whole file, does not (LOG_LIMIT)."""
     try:
-        lines = Path(path).read_text(encoding="utf-8").splitlines()
+        lines = Path(path).read_bytes().decode("utf-8").splitlines()
     except FileNotFoundError:
         return True, 0, ""
+    except (OSError, UnicodeDecodeError) as e:
+        return False, 0, f"the log could not be read ({e.__class__.__name__})"
     prev = ""
     for n, line in enumerate(lines, 1):
         try:
             entry = json.loads(line)
             given = entry.pop("hash")
-        except (ValueError, KeyError, AttributeError):
+        except (ValueError, KeyError, AttributeError, TypeError):
             return False, n - 1, f"line {n} is not a guard log entry"
         if entry.get("prev") != prev or _sha256(json.dumps(entry, sort_keys=True)) != given:
             return False, n - 1, f"line {n} was changed, or a line before it was removed"
@@ -306,30 +352,28 @@ class Guard:
         self.counts = {s: 0 for s in SEVERITIES}
         self.seen = set()                   # what was already reported, so a lasting problem is one event
         self.network, self.model, self.log_error = {}, {}, ""
-        self.last_hash = self._last_hash()
 
     @property
     def system(self) -> str:
         return self._system() if callable(self._system) else self._system
 
-    def _last_hash(self) -> str:
-        try:
-            lines = self.log_file.read_text(encoding="utf-8").splitlines()
-            return json.loads(lines[-1]).get("hash", "") if lines else ""
-        except (OSError, ValueError, AttributeError):
-            return ""
-
     def record(self, severity: str, kind: str, text: str, **detail) -> dict:
+        """Keep the event for the page and append it to the log. The tip of the chain is read from the file itself
+        just before each line is added, so two setup pages sharing one log (the second fell forward to another
+        port) keep a single chain. Two lines written at the very same instant can still break it: the check then
+        says where."""
         event = {"time": time.time(), "severity": severity, "kind": kind, "text": text, **detail}
         with self.lock:
             self.events.append(event)
             self.counts[severity] += 1
-            entry = dict(event, prev=self.last_hash)
-            entry["hash"] = _sha256(json.dumps(entry, sort_keys=True))
             try:
-                with open(self.log_file, "a", encoding="utf-8") as f:
-                    f.write(json.dumps(entry, sort_keys=True) + "\n")
-                self.last_hash, self.log_error = entry["hash"], ""
+                with open(self.log_file, "ab+") as f:
+                    f.seek(0, os.SEEK_END)
+                    f.seek(max(0, f.tell() - TIP_BYTES))
+                    entry = dict(event, prev=_tip(f.read()))
+                    entry["hash"] = _sha256(json.dumps(entry, sort_keys=True))
+                    f.write((json.dumps(entry, sort_keys=True) + "\n").encode("utf-8"))
+                self.log_error = ""
             except OSError as e:
                 self.log_error = f"The guard log {self.log_file} could not be written ({e}); events are kept on the page only."
         return event
@@ -360,6 +404,11 @@ class Guard:
             self.network = snap
         return snap
 
+    def clear_model(self, note: str) -> None:
+        """No single model file to check (All my models): say so instead of keeping an older file's result."""
+        with self.lock:
+            self.model = {"path": "", "name": "", "findings": [], "templates": [], "error": "", "note": note}
+
     def check_model(self, path: Path, read=None) -> dict:
         """Check the model file's chat template once per file."""
         key = str(path)
@@ -384,8 +433,9 @@ class Guard:
             self.model = model
         return dict(model)
 
-    def review(self, path: str, request: bytes, reply: bytes, streamed: bool) -> dict:
-        """Check one exchange that went through the audit proxy. -> the activity entry (also kept for the page)."""
+    def review(self, path: str, request: bytes, reply: bytes, streamed: bool, truncated: bool = False) -> dict:
+        """Check one exchange that went through the audit proxy. -> the activity entry (also kept for the page).
+        truncated: the reply was longer than the guard keeps, so only its start was checked (said, rule 5)."""
         try:
             req = json.loads(request or b"{}")
         except ValueError:
@@ -394,12 +444,15 @@ class Guard:
         text, calls = (parse_stream if streamed else parse_reply)(reply)
         findings = []
         for c in calls:
-            findings += [dict(f, tool=c["name"], **{"in": "tool call"}) for f in scan(f"{c['name']} {c['args']}", "output", self.rules)]
+            findings += [dict(f, tool=c["name"], **{"in": "tool call"}) for f in scan(_call_text(c), "output", self.rules)]
         findings += [dict(f, severity=LOWER[f["severity"]], **{"in": "reply"}) for f in scan(text, "output", self.rules)]
-        act = {"time": time.time(), "path": path, "model": model, "chars": len(text),
+        act = {"time": time.time(), "path": path, "model": model, "chars": len(text), "truncated": truncated,
                "tools": [{"name": c["name"], "args": c["args"][:500]} for c in calls], "findings": findings}
         with self.lock:
             self.activity.append(act)
+        if truncated:
+            self.record("warn", "agent", f"A reply on {path} was longer than the guard keeps ({MAX_SCAN * 4:,} bytes): "
+                        "it reached the program whole, but only the first part was checked.", model=model)
         for f in findings:
             if f["severity"] != "info":
                 where = f"a tool call ({f['tool']})" if f["in"] == "tool call" else "a reply"
@@ -478,6 +531,19 @@ def _proxy_handler(proxy: AuditProxy):
             host = (self.headers.get("Host") or "").rsplit(":", 1)
             return host[0] in ("127.0.0.1", "localhost") and len(host) == 2 and host[1] == str(self.server.server_port)
 
+        def browser_ok(self) -> bool:
+            """A web page in a browser sends Origin and Sec-Fetch-Site; a page on another site must not reach the
+            model through the guard (the guard does not pass these headers on, so llama-server cannot refuse it).
+            Programs such as OpenCode send neither and pass."""
+            if (self.headers.get("Sec-Fetch-Site") or "same-origin").lower() not in ("same-origin", "none"):
+                return False
+            origin = self.headers.get("Origin")
+            if origin is None:
+                return True
+            scheme, _, rest = origin.partition("://")
+            host = rest.rsplit(":", 1)[0] if not rest.startswith("[") else rest.split("]")[0] + "]"
+            return scheme in ("http", "https") and host in ("127.0.0.1", "localhost", "[::1]")
+
         def read_body(self) -> tuple:
             """-> (body, complete). Read before any refusal (rule 8)."""
             if "chunked" in (self.headers.get("Transfer-Encoding") or "").lower():
@@ -516,6 +582,8 @@ def _proxy_handler(proxy: AuditProxy):
                 body, complete = b"", False
             if not self.host_ok():
                 return self.fail(403, "The guard only answers requests addressed to 127.0.0.1 or localhost.")
+            if not self.browser_ok():
+                return self.fail(403, "The guard does not answer web pages from other sites.")
             if not complete:
                 return self.fail(413, f"The request is larger than the guard accepts ({MAX_BODY // 1048576} MB), or unreadable.")
             headers = {k: v for k in ("Content-Type", "Accept", "Authorization") if (v := self.headers.get(k))}
@@ -527,16 +595,18 @@ def _proxy_handler(proxy: AuditProxy):
                 conn.close()
                 return self.fail(502, f"llama-server did not answer on port {proxy.upstream} (it may have stopped).")
             kept, streamed = bytearray(), "text/event-stream" in (reply.getheader("Content-Type") or "")
+            cut = [False]
             try:
-                self.relay(reply, kept)
+                self.relay(reply, kept, cut)
             except (OSError, http.client.HTTPException):
                 pass                                        # the client went away: check what came so far
             finally:
                 conn.close()
             if self.command == "POST":
-                proxy.guard.review(self.path, body, bytes(kept), streamed)
+                proxy.guard.review(self.path, body, bytes(kept), streamed, truncated=cut[0])
 
-        def relay(self, reply, kept: bytearray) -> None:
+        def relay(self, reply, kept: bytearray, cut: list) -> None:
+            """Pass the reply on as it comes, keeping up to MAX_SCAN * 4 bytes to check. cut[0]: some was not kept."""
             length = reply.getheader("Content-Length")
             self.send_response(reply.status)
             for k, v in reply.getheaders():
@@ -549,8 +619,9 @@ def _proxy_handler(proxy: AuditProxy):
                 data = reply.read(CHUNK) if length is not None else reply.read1(CHUNK)
                 if not data:
                     break
-                if len(kept) < MAX_SCAN * 4:
-                    kept += data
+                room = MAX_SCAN * 4 - len(kept)
+                kept += data[:max(room, 0)]
+                cut[0] = cut[0] or len(data) > room
                 self.wfile.write(data if length is not None else b"%x\r\n%s\r\n" % (len(data), data))
                 self.wfile.flush()
             if length is None:
@@ -574,9 +645,10 @@ FACTS = [
                             "change or block replies."},
     {"id": "model", "text": "The chat template inside the model file, which llama-server puts around every "
                             "conversation, is checked for hidden instructions, web addresses and invisible characters."},
-    {"id": "log", "text": "Every event is written to a log where each line carries a hash of the one before, so an "
-                          "edited or removed line shows. That shows tampering; it cannot stop someone with access to "
-                          "your files from rewriting the whole log."},
+    {"id": "log", "text": "Every event is written to a log where each line carries a hash of the one before, so a "
+                          "line that was edited, or removed from the middle, shows. Lines deleted from the end, or "
+                          "the whole file, do not, and anyone with access to your files could rewrite the whole log. "
+                          "Keep a copy elsewhere if you need proof."},
     {"id": "limits", "text": "The guard cannot see inside the model: hidden behaviour in its weights only shows when it "
                              "acts. It checks known patterns, so a new trick can get past it. Programs that talk to "
                              "llama-server directly, not through the guarded address, are not checked. OpenCode, not "

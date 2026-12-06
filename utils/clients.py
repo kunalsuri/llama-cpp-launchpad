@@ -27,8 +27,10 @@ OPENCODE_PERMISSION = (("edit", "ask"), ("bash", "ask"), ("webfetch", "ask"), ("
 
 
 def _js(text: str) -> str:
-    """A JSON string literal (clients.py imports nothing, so no json module)."""
-    return '"' + str(text).replace("\\", "\\\\").replace('"', '\\"') + '"'
+    """A JSON string literal (clients.py imports nothing, so no json module). Control characters, which JSON does not
+    allow raw (a Unix file name may hold a newline), become \\u escapes."""
+    text = str(text).replace("\\", "\\\\").replace('"', '\\"')
+    return '"' + "".join(c if c >= " " else "\\u%04x" % ord(c) for c in text) + '"'
 
 
 def opencode(base: str, models: list, guarded: bool) -> dict:

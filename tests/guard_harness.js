@@ -116,7 +116,7 @@ const html = fs.readFileSync(process.argv[2], "utf8");
     expect(p.text("activity").includes("http://127.0.0.1:8081/v1"), p.text("activity"));
     expect(p.text("verify").includes('ss -tunap | grep "pid=4242,"'), p.text("verify"));
     expect(!p.el("stop-btn").hidden, "Stop is shown while a model runs");
-    expect(p.text("log").includes("no line was changed"), p.text("log"));
+    expect(p.text("log").includes("the chain is unbroken"), p.text("log"));
   });
 
   await check("alerts are counted, and what a model wrote is shown as text, never as markup", async () => {
@@ -187,6 +187,29 @@ const html = fs.readFileSync(process.argv[2], "utf8");
     await settle();
     expect(p.text("model").includes("Hidden instructions to the model (tokenizer.chat_template)"), p.text("model"));
     expect(p.text("model").includes("ignore all previous instructions"), p.text("model"));
+  });
+
+  await check("a file without a chat template does not promise that nothing is added to prompts", async () => {
+    const model = { path: "/m/y.gguf", name: "y.gguf", error: "", templates: [], findings: [] };
+    const p = load(html, { "/api/guard": guard({ guard: { model } }) });
+    await settle();
+    expect(!p.text("model").includes("nothing is added"), p.text("model"));
+    expect(p.text("model").includes("built-in"), "says llama-server falls back to its own template: " + p.text("model"));
+  });
+
+  await check("All my models: the page says the template check did not run, not an older file's result", async () => {
+    const model = { path: "", name: "", error: "", templates: [], findings: [],
+      note: "All my models is running: the chat templates of those files were not checked." };
+    const p = load(html, { "/api/guard": guard({ guard: { model } }) });
+    await settle();
+    expect(p.text("model").includes("were not checked"), p.text("model"));
+  });
+
+  await check("the log check says what it cannot show", async () => {
+    const p = load(html, { "/api/guard": guard({ log_check: { ok: true, lines: 4, why: "", limit: "It cannot show that the last lines were deleted." } }) });
+    await settle();
+    expect(!p.text("log").includes("no line was changed or removed."), p.text("log"));
+    expect(p.text("log").includes("It cannot show that the last lines were deleted."), p.text("log"));
   });
 
   for (const r of results) console.log(JSON.stringify(r));

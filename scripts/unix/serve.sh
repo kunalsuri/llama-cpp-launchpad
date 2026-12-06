@@ -39,6 +39,7 @@ set +f
 i=0
 while [ $i -lt ${#extra_list[@]} ]; do
   a="${extra_list[$i]}"; flag="${a%%=*}"
+  case "$flag" in --*) flag="${flag//_/-}" ;; esac   # llama.cpp reads _ as - in long option names
   case "$flag" in
     -hf*|--hf-*|-mu|--model-url|-dr|--docker-repo)
       refuse_extra "EXTRA_ARGS contains $flag, which makes llama-server download a model by itself (no SHA-256 check). Download models with the setup page instead." ;;
@@ -269,5 +270,4 @@ if [ -n "$PY" ]; then
   [ ${#profile_args[@]} -gt 0 ] && echo "  ${D}Settings saved on the setup page:${R} ${profile_args[*]}"
 fi
 
-# shellcheck disable=SC2086
-exec "$LLAMA_SERVER" -m "$MODELS_DIR/$name" --host 127.0.0.1 --port "$PORT" ${ui_args[@]+"${ui_args[@]}"} ${mmproj_args[@]+"${mmproj_args[@]}"} ${profile_args[@]+"${profile_args[@]}"} $EXTRA_ARGS
+exec "$LLAMA_SERVER" -m "$MODELS_DIR/$name" --host 127.0.0.1 --port "$PORT" ${ui_args[@]+"${ui_args[@]}"} ${mmproj_args[@]+"${mmproj_args[@]}"} ${profile_args[@]+"${profile_args[@]}"} ${extra_list[@]+"${extra_list[@]}"}

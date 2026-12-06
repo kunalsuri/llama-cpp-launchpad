@@ -131,6 +131,12 @@ class TestUnsafeExtraArgs(Base):
                 self.assertIn(flag.split("=")[0], why)
                 self.assertIn("download", why)
 
+    def test_long_flags_spelled_with_underscores_are_refused_too(self):
+        """llama.cpp reads _ as - in long option names, so --model_url is --model-url."""
+        for flag in ("--model_url", "--hf_repo", "--hf_repo=x/y", "--docker_repo", "--hf_file"):
+            with self.subTest(flag=flag):
+                self.assertIn("download", chat_server.unsafe_extra([flag, "x"], {}))
+
     def test_preview_and_start_refuse_unsafe_extra_args(self):
         self.env["EXTRA_ARGS"] = "--host 0.0.0.0"
         p = self.cs.preview(self.model, check_port=False)

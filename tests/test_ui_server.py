@@ -1060,6 +1060,7 @@ class TestChatApi(UiBase):
 
     # --- the guard (guard.py): watching the running llama-server ---
     def start_and_guard(self):
+        self.addCleanup(self.app.close)     # closes the guarded address too (serve()'s watch thread is not running)
         self.download()
         self.assertEqual(self.post("/api/chat/start", {"id": self.top["id"]})[0], 202)
         s = self.wait_chat("running")
@@ -1080,6 +1081,7 @@ class TestChatApi(UiBase):
         self.assertIn("could not be read", g["guard"]["model"]["error"], "the test's model file is not a real GGUF")
         self.assertEqual(g["verify"][0]["cmd"], f'ss -tunap | grep "pid={s["pid"]},"')
         self.assertTrue(g["log_check"]["ok"])
+        self.assertIn("whole file", g["log_check"]["limit"], "what the check cannot show is said next to it")
         self.assertTrue(any("cannot see inside the model" in f["text"] for f in g["facts"]))
         self.post("/api/chat/stop", {})
         self.app.guard_tick()
@@ -1091,6 +1093,28 @@ class TestChatApi(UiBase):
         self.start_and_guard()
         rows = {r["id"]: r for r in self.get_json("/api/clients")["clients"]}
         self.assertIn(f"http://127.0.0.1:{self.app.guard_proxy.port}/v1", rows["opencode"]["text"])
+
+    def test_opencode_settings_asked_for_before_the_next_guard_round_still_use_the_guard(self):
+        """A small model can be running before the watch thread's next round: the page asks for the settings at
+        once, so they must not point OpenCode straight at llama-server."""
+        self.addCleanup(self.app.close)
+        self.download()
+        self.assertEqual(self.post("/api/chat/start", {"id": self.top["id"]})[0], 202)
+        self.wait_chat("running")
+        rows = {r["id"]: r for r in self.get_json("/api/clients")["clients"]}
+        self.assertIsNotNone(self.app.guard_proxy)
+        self.assertIn(f"http://127.0.0.1:{self.app.guard_proxy.port}/v1", rows["opencode"]["text"])
+
+    def test_all_my_models_says_the_templates_were_not_checked_instead_of_an_older_result(self):
+        self.addCleanup(self.app.close)
+        self.app.guard.model = {"path": "/m/old.gguf", "name": "old.gguf", "findings": [], "templates": ["t"], "error": ""}
+        router = {"state": "running", "pid": 999999, "port": 65535, "model": "All my models", "model_path": "",
+                  "router": ["a", "b"]}
+        with unittest.mock.patch.object(self.app.chat, "status", return_value=router):
+            self.app.guard_tick()
+            model = self.get_json("/api/guard")["guard"]["model"]
+        self.assertEqual(model["path"], "")
+        self.assertIn("not checked", model["note"])
 
     def test_check_now_needs_the_page_token(self):
         self.start_and_guard()

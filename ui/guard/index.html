@@ -253,13 +253,15 @@ function renderNetwork(g) {
 
 function renderModel(g) {
   const m = (g.guard || {}).model || {};
-  if (!m.path) return fill("model", h("p", { class: "muted" }, "No model file checked yet. It is checked when a chat starts."));
+  if (!m.path) return fill("model", h("p", { class: "muted" }, m.note || "No model file checked yet. It is checked when a chat starts."));
   const head = h("p", {}, h("strong", {}, m.name));
   if (m.error) return fill("model", head, h("p", {}, badge("warn"), " " + m.error));
+  const unread = " A template set in EXTRA_ARGS (--chat-template) is not checked here.";
   if (!m.findings.length) {
-    return fill("model", head, h("p", {}, badge("ok"), " " + (m.templates.length
-      ? "No hidden instructions, web addresses or invisible characters in " + m.templates.join(", ") + "."
-      : "This model file has no chat template, so nothing is added to your prompts.")));
+    return fill("model", head, m.templates.length
+      ? h("p", {}, badge("ok"), " No hidden instructions, web addresses or invisible characters in " + m.templates.join(", ") + "." + unread)
+      : h("p", {}, badge("warn"), " This model file stores no chat template, so there was nothing in it to check. llama-server "
+          + "then uses a built-in template, which this check does not read." + unread));
   }
   fill("model", head, h("ul", { class: "list" }, m.findings.map((f) => h("li", { class: f.severity },
     h("div", { class: "row" }, badge(f.severity), h("span", { class: "grow" }, f.what + " (" + f.key + ")")),
@@ -301,8 +303,9 @@ function renderVerify(g) {
     : h("p", { class: "muted" }, "Start a model to get the commands for its process."));
   const lc = g.log_check || {}, gs = g.guard || {};
   fill("log", h("p", {}, lc.ok ? badge("ok") : badge("alert"), " Guard log: ", h("code", {}, gs.log || ""), ". "
-      + (lc.ok ? plural(lc.lines || 0, "entry", "entries") + ", each line chained to the one before: no line was changed or removed."
+      + (lc.ok ? plural(lc.lines || 0, "entry", "entries") + ", each chained to the one before, and the chain is unbroken."
                : "The chain is broken: " + lc.why + ".")),
+    lc.limit ? h("p", { class: "muted" }, lc.limit) : null,
     gs.log_error ? h("p", {}, badge("warn"), " " + gs.log_error) : null);
 }
 

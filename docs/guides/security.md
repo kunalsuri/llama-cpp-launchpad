@@ -27,11 +27,15 @@ guard starts watching that llama-server straight away.
 | --- | --- | --- |
 | How llama-server is started | Always passes `--host 127.0.0.1`. Refuses `EXTRA_ARGS` that would undo that, or make llama-server download a model by itself (`-hf…`, `--hf-…`, `--model-url`, `--docker-repo`). Same rule in the setup page, `serve.sh` and `serve.ps1`. | Before anything starts: the chat does not start, and the reason is shown. |
 | llama-server's network connections | Every 3 seconds, lists the sockets of that one process with your computer's own tools: `lsof` (macOS, Linux), `ss` (Linux), `netstat` (Windows). | A connection leaves this computer, or a socket listens where other computers can reach it. |
-| The model file | Reads the chat template stored inside it (`tokenizer.chat_template…`), which llama-server puts around every conversation. | Hidden instructions ("ignore previous instructions", "secretly"…), a web address, or invisible characters (zero-width, text-direction or Unicode tag characters). |
+| The model file | Reads the chat template stored inside it (`tokenizer.chat_template…`), which llama-server puts around every conversation. Not checked: llama-server's built-in template (used when the file stores none), a template set in `EXTRA_ARGS` (`--chat-template`), and the files served by All my models. | Hidden instructions ("ignore previous instructions", "secretly"…), a web address, or invisible characters (zero-width, text-direction or Unicode tag characters). |
 | Agent replies and tool calls | Gives agents a **guarded address** (the chat's port + 1, e.g. `http://127.0.0.1:8081/v1`) that passes everything to llama-server unchanged, streamed replies included, and checks each finished reply against the rules in [`utils/guard_rules.json`](../../utils/guard_rules.json). | A tool call (or, one level lower, a reply) downloads and runs a script, touches SSH keys or saved passwords, changes startup files, decodes and runs hidden text, deletes a home folder or disk, opens a remote shell, uploads data, turns off security tools, asks for administrator rights. |
 
 If a check cannot run, for example because `lsof` is not installed, the page shows a **warning** that names every
-place it looked. It never treats "could not check" as "nothing found".
+place it looked. It never treats "could not check" as "nothing found": a tool that reports no socket at all for
+llama-server (which always has its own listening one) counts as a failed check, and the next tool is tried. A reply
+longer than the guard keeps (8 MB) still reaches the program whole, with a warning that only its start was checked.
+The guarded address refuses web pages from other sites (`Origin`, `Sec-Fetch-Site`); programs such as OpenCode send
+neither header and are not affected.
 
 The rules file is plain JSON, so you can read it. Each rule lists examples it must catch and near-misses it must not,
 and the tests check both.
@@ -83,9 +87,13 @@ program that is not on its list, or writes outside its folders. Anyone can run i
 ## The log
 
 Every event is appended to `.launchpad-guard.log` in the project folder (set `LP_GUARD_LOG` to put it elsewhere). Each
-line holds a SHA-256 of the line before it, and the Guard page checks the chain on every update: if a line was edited
-or removed, the page says where. This makes tampering visible. It cannot stop someone who can write to your files from
-rewriting the whole log.
+line holds a SHA-256 of the line before it, and the Guard page checks the chain on every update: if a line was edited,
+or removed from the middle, the page says where. It **cannot** show that the last lines, or the whole file, were
+deleted: what is left is still an unbroken chain. Nor can it stop someone who can write to your files from rewriting
+the whole log. If you need proof, keep a copy (or the last line's `hash`) somewhere else.
+
+Two setup pages running at once share the default log. Each reads the last line's hash just before it writes, so they
+keep one chain; two lines written at the very same instant can still break it, and the check then says where.
 
 The log holds what the guard flagged (the rule, the matched text and a little around it) and when models started and
 stopped. It does not keep your prompts or whole replies.

@@ -33,6 +33,7 @@ $extraList = @($ExtraArgs -split '\s+' | Where-Object { $_ })
 for ($i = 0; $i -lt $extraList.Count; $i++) {
     $a = $extraList[$i]
     $flag = ($a -split '=', 2)[0]
+    if ($flag.StartsWith('--')) { $flag = $flag.Replace('_', '-') }   # llama.cpp reads _ as - in long option names
     if ($flag -cmatch '^(-hf[a-z]*|--hf-[a-z-]+|-mu|--model-url|-dr|--docker-repo)$') {
         Write-Host "EXTRA_ARGS contains $flag, which makes llama-server download a model by itself (no SHA-256 check). Download models with the setup page instead." -ForegroundColor Red
         exit 2
@@ -313,5 +314,5 @@ if ($Py) {
         $serverArgs += $profileArgs
     }
 }
-if ($ExtraArgs) { $serverArgs += @($ExtraArgs -split '\s+' | Where-Object { $_ }) }
+if ($extraList.Count) { $serverArgs += $extraList }   # exactly the flags checked above
 & $Server @serverArgs

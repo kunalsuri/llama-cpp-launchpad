@@ -155,7 +155,7 @@ class TestServeMenuSplitModels(unittest.TestCase):
                                    encoding="utf-8")
             self.server.chmod(0o755)
 
-    def serve(self, choice, ui="default", stdin_extra="", **extra_env):
+    def serve(self, choice, ui="default", stdin_extra="", cwd=None, **extra_env):
         scripts = ROOT / "scripts"
         if sys.platform == "win32":
             cmd = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(scripts / "win" / "serve.ps1")]
@@ -164,10 +164,11 @@ class TestServeMenuSplitModels(unittest.TestCase):
         env = dict(os.environ, MODELS_DIR=str(self.models), LLAMA_SERVER=str(self.server), KILL_EXISTING="0",
                    OPEN_BROWSER="0", CHECK_DAYS="0", UI=ui, EXTRA_ARGS="", STATE_FILE=str(self.state), LP_ALLOW_LAN="")
         env.update(extra_env)
-        return subprocess.run(cmd, input=f"{choice}\n{stdin_extra}", env=env, capture_output=True, text=True, timeout=120)
+        return subprocess.run(cmd, input=f"{choice}\n{stdin_extra}", env=env, capture_output=True, text=True,
+                              timeout=120, cwd=cwd)
 
-    def served(self, choice, ui="default", stdin_extra="", **extra_env):
-        done = self.serve(choice, ui, stdin_extra, **extra_env)
+    def served(self, choice, ui="default", stdin_extra="", cwd=None, **extra_env):
+        done = self.serve(choice, ui, stdin_extra, cwd, **extra_env)
         return done.returncode, (done.stdout + done.stderr)
 
     def test_a_vision_projector_is_loaded_with_its_model_and_never_listed_as_one(self):
@@ -198,7 +199,8 @@ class TestServeMenuSplitModels(unittest.TestCase):
     def test_unsafe_extra_args_are_refused_with_the_reason(self):
         """Parity with chat_server.unsafe_extra: a network --host (unless LP_ALLOW_LAN=1) and flags that make
         llama-server download by itself stop the launcher before anything starts, with a non-zero status."""
-        for extra in ("--host 0.0.0.0", "--host=192.168.1.5", "-hf org/model", "--model-url x"):
+        for extra in ("--host 0.0.0.0", "--host=192.168.1.5", "-hf org/model", "--model-url x",
+                      "--model_url x", "--hf_repo=org/model"):      # llama.cpp reads _ as - in long options
             with self.subTest(extra=extra):
                 rc, out = self.served(2, EXTRA_ARGS=extra)
                 self.assertNotIn("SERVED", out)
@@ -208,6 +210,15 @@ class TestServeMenuSplitModels(unittest.TestCase):
         self.assertIn("SERVED", out)
         rc, out = self.served(2, EXTRA_ARGS="-t 4 --host=localhost")
         self.assertTrue(next(line for line in out.splitlines() if "SERVED" in line).rstrip().endswith("-t 4 --host=localhost"))
+
+    def test_extra_args_are_passed_exactly_as_checked(self):
+        """No second expansion at launch: with a file named --host in the folder, "--h*" must not become --host."""
+        here = self.models.parent / "cwd"
+        here.mkdir()
+        (here / "--host").write_text("", encoding="utf-8")
+        rc, out = self.served(2, cwd=str(here), EXTRA_ARGS="--h* 0.0.0.0")
+        served = next(line for line in out.splitlines() if "SERVED" in line)
+        self.assertTrue(served.rstrip().endswith("--h* 0.0.0.0"), served)
 
     def test_the_settings_saved_for_a_model_are_used_before_extra_args(self):
         """The setup page remembers a model's settings; the serve scripts ask model_setup.py --profile-args for them

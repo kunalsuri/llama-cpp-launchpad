@@ -183,6 +183,7 @@ def unsafe_extra(extra: list, environ) -> str:
     allow_lan = str(environ.get("LP_ALLOW_LAN") or "") == "1"
     for i, arg in enumerate(extra):
         flag, eq, value = arg.partition("=")
+        flag = "--" + flag[2:].replace("_", "-") if flag.startswith("--") else flag    # llama.cpp reads _ as -
         if DOWNLOAD_FLAG.match(flag):
             return (f"EXTRA_ARGS contains {flag}, which makes llama-server download a model by itself (no SHA-256 "
                     "check, and a network connection the guard treats as an alert). Download models with the setup "
