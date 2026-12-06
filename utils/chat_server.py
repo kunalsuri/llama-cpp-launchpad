@@ -10,6 +10,9 @@ Rules this file keeps:
     (TerminateProcess on Windows; no POSIX signals are named here)
   - a busy port is never taken over: it says what is using it (and where it looked) and offers the next free port
   - no command is shown or run unless llama-server was found
+  - llama-server gets a password of its own every run (--api-key, only if its --help lists it); it is never shown,
+    and the guard's address (guard.AuditProxy) sends it upstream, so a web page or program that finds llama-server's
+    own port cannot skip the guard. A "Start chatting" run does not use --path, so no page needs that port without it.
 
 Python standard library only. Writes nothing to disk: the server's output is kept in memory (the last lines).
 """
@@ -21,6 +24,7 @@ import json
 import os
 import platform
 import re
+import secrets
 import shlex
 import subprocess
 import threading
@@ -71,11 +75,21 @@ def next_free_port(port: int) -> int:
     return 0
 
 
+KEYS = {}          # port -> the --api-key of the llama-server this process started there (see ChatServer.start)
+MASK = "HIDDEN"
+
+
+def auth_headers(port: int) -> dict:
+    """The Authorization header for the llama-server this process started on port (none when it has no key)."""
+    key = KEYS.get(port)
+    return {"Authorization": f"Bearer {key}"} if key else {}
+
+
 def http_get(port: int, path: str, timeout: float = 1.0):
     """GET http://127.0.0.1:port/path, directly (never through a proxy) -> (status, headers, body) or None."""
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
     try:
-        conn.request("GET", path)
+        conn.request("GET", path, headers=auth_headers(port))
         r = conn.getresponse()
         return r.status, r, r.read(65536)
     except (OSError, http.client.HTTPException):
@@ -90,7 +104,7 @@ def http_post_json(port: int, path: str, body: dict, timeout: float = 600.0):
     data = json.dumps(body).encode("utf-8")
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
     try:
-        conn.request("POST", path, body=data, headers={"Content-Type": "application/json"})
+        conn.request("POST", path, body=data, headers={"Content-Type": "application/json", **auth_headers(port)})
         r = conn.getresponse()
         raw = r.read()
         try:
@@ -175,12 +189,76 @@ def _netstat(port, which, run):
 #     no record on the setup page, and a network connection from the process the guard expects to stay offline.
 HOST = "127.0.0.1"
 LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
-DOWNLOAD_FLAG = re.compile(r"^(-hf[a-z]*|--hf-[a-z-]+|-mu|--model-url|-dr|--docker-repo)$")
+DOWNLOAD_FLAG = re.compile(r"^(-hf[a-z]*|--hf-[a-z-]+|-mu|--model-url|-mmu|--mmproj-url|-dr|--docker-repo"
+                           r"|--(embd-gemma|fim-qwen-[0-9.]+b|gpt-oss-[0-9]+b|vision-gemma-[0-9]+b)-(default|spec))$")
+
+# EXTRA_ARGS is an allowlist: a flag that is not here is refused (LP_ALLOW_ANY_ARGS=1 turns that off; the download
+# refusal and the --host rule stay). Read from the real flags of llama-server b12810 (tests/fixtures/
+# llama_server_help_b12810.txt): threads and CPU placement, context and batch sizes, GPU and memory, KV cache, RoPE,
+# sampling, speculative decoding, chat template, reasoning, parallel slots, logging. Left out on purpose: anything
+# that fetches from the network or takes a URL, opens a proxy, tools or MCP, changes the address, port, path, API
+# prefix, API key, CORS or SSL, serves or writes files (--path, --media-path, --log-file, --slot-save-path, lookup
+# caches), picks another model (-m, the router flags) or runs a program (--video-ffmpeg-dir). scripts/unix/serve.sh and
+# scripts/win/serve.ps1 carry the same list (tests/test_harness.py checks that the three are identical).
+ALLOWED_FLAGS = frozenset("""
+-t --threads -tb --threads-batch -C --cpu-mask -Cr --cpu-range --cpu-strict --prio --poll -Cb --cpu-mask-batch
+-Crb --cpu-range-batch --cpu-strict-batch --prio-batch --poll-batch
+-c --ctx-size -n --predict --n-predict -b --batch-size -ub --ubatch-size --keep --swa-full -fa --flash-attn
+--perf --no-perf -e --escape --no-escape
+--rope-scaling --rope-scale --rope-freq-base --rope-freq-scale --yarn-orig-ctx --yarn-ext-factor
+--yarn-attn-factor --yarn-beta-slow --yarn-beta-fast
+-kvo --kv-offload -nkvo --no-kv-offload --repack -nr --no-repack --no-host -ctk --cache-type-k -ctv --cache-type-v
+-lm --load-mode -lzm --lazy-mode --mmap --no-mmap --mlock --numa -dev --device
+-ot --override-tensor -cmoe --cpu-moe -ncmoe --n-cpu-moe --moe-cache-mib --moe-cache-cpu-share -ncffn --n-cpu-ffn
+-ngl --gpu-layers --n-gpu-layers -sm --split-mode -ts --tensor-split -mg --main-gpu
+-fit --fit -fitt --fit-target -fitc --fit-ctx --check-tensors --override-kv --op-offload --no-op-offload
+--lora --lora-scaled --lora-init-without-apply
+--control-vector --control-vector-scaled --control-vector-layer-range
+--log-disable --log-colors --log-jsonl --no-log-jsonl -v --verbose --log-verbose -lv --verbosity --log-verbosity
+--log-prefix --no-log-prefix --log-timestamps --no-log-timestamps --offline
+--spec-draft-type-k -ctkd --cache-type-k-draft --spec-draft-type-v -ctvd --cache-type-v-draft
+--samplers -s --seed --sampler-seq --sampling-seq --ignore-eos --temp --temperature --top-k --top-p --min-p
+--top-nsigma --top-n-sigma --xtc-probability --xtc-threshold --typical --typical-p --repeat-last-n
+--repeat-penalty --presence-penalty --frequency-penalty --dry-multiplier --dry-base --dry-allowed-length
+--dry-penalty-last-n --dry-sequence-breaker --adaptive-target --adaptive-decay --dynatemp-range --dynatemp-exp
+--mirostat --mirostat-lr --mirostat-ent -l --logit-bias --grammar --grammar-file -j --json-schema -jf
+--json-schema-file -bs --backend-sampling --defrag-thold
+--spec-draft-threads -td --threads-draft --spec-draft-threads-batch -tbd --threads-batch-draft
+--spec-draft-cpu-mask -Cd --cpu-mask-draft --spec-draft-cpu-range -Crd --cpu-range-draft
+--spec-draft-cpu-strict --cpu-strict-draft --spec-draft-prio --prio-draft --spec-draft-poll --poll-draft
+--spec-draft-cpu-mask-batch -Cbd --cpu-mask-batch-draft --spec-draft-cpu-strict-batch --cpu-strict-batch-draft
+--spec-draft-prio-batch --prio-batch-draft --spec-draft-poll-batch --poll-batch-draft
+--spec-draft-override-tensor -otd --override-tensor-draft --spec-draft-cpu-moe -cmoed --cpu-moe-draft
+--spec-draft-n-cpu-moe --spec-draft-ncmoe -ncmoed --n-cpu-moe-draft --spec-draft-n-max --spec-draft-n-min
+--spec-draft-n-ubatch --spec-synth-len --spec-synth-rates --spec-draft-p-split --draft-p-split --spec-draft-p-min
+--draft-p-min --spec-draft-backend-sampling --no-spec-draft-backend-sampling --spec-draft-sampling
+--spec-draft-device -devd --device-draft --spec-draft-ngl -ngld --gpu-layers-draft --n-gpu-layers-draft
+--spec-draft-model -md --model-draft --spec-type
+--spec-ngram-mod-n-min --spec-ngram-mod-n-max --spec-ngram-mod-n-match
+--spec-ngram-simple-size-n --spec-ngram-simple-size-m --spec-ngram-simple-min-hits
+--spec-ngram-map-k-size-n --spec-ngram-map-k-size-m --spec-ngram-map-k-min-hits
+--spec-ngram-map-k4v-size-n --spec-ngram-map-k4v-size-m --spec-ngram-map-k4v-min-hits
+--kv-unified-per-slot -ctxcp --ctx-checkpoints --swa-checkpoints -cms --checkpoint-min-step -cram --cache-ram
+-kvu --kv-unified -no-kvu --no-kv-unified --cache-idle-slots --no-cache-idle-slots
+--context-shift --no-context-shift -r --reverse-prompt -sp --special --warmup --no-warmup --spm-infill --pooling
+-np --parallel -cb --cont-batching -nocb --no-cont-batching
+-mm --mmproj --mmproj-auto --no-mmproj --no-mmproj-auto --mmproj-offload --no-mmproj-offload -mmdev
+--mmproj-device --image-min-tokens --image-max-tokens --mtmd-batch-max-tokens --video-fps
+--video-timestamp-interval -a --alias --tags --embd-normalize --host
+--ui --webui --no-ui --no-webui --embedding --embeddings --rerank --reranking --chat-template-kwargs
+-to --timeout --sse-ping-interval --threads-http --cache-prompt --no-cache-prompt --cache-reuse --metrics
+--slots --no-slots -sps --slot-prompt-similarity --sleep-idle-seconds --tts-lang --tts-voice
+--jinja --no-jinja --reasoning-format -rea --reasoning --reasoning-effort --reasoning-budget
+--reasoning-budget-message --reasoning-preserve --no-reasoning-preserve --chat-template --chat-template-file
+--skip-chat-parsing --no-skip-chat-parsing --prefill-assistant --no-prefill-assistant
+""".split())
+NUMBER = re.compile(r"^-[0-9.]")                      # "-1" after a flag is its value, not another flag
 
 
 def unsafe_extra(extra: list, environ) -> str:
     """-> why these extra llama-server flags are refused, or "" when they are fine."""
     allow_lan = str(environ.get("LP_ALLOW_LAN") or "") == "1"
+    allow_any = str(environ.get("LP_ALLOW_ANY_ARGS") or "") == "1"
     for i, arg in enumerate(extra):
         flag, eq, value = arg.partition("=")
         flag = "--" + flag[2:].replace("_", "-") if flag.startswith("--") else flag    # llama.cpp reads _ as -
@@ -194,6 +272,12 @@ def unsafe_extra(extra: list, environ) -> str:
                 return (f"EXTRA_ARGS asks llama-server to listen on {value or '(nothing given)'}, which lets other "
                         "computers on your network use the model, with no password. Remove --host from EXTRA_ARGS, "
                         "or set LP_ALLOW_LAN=1 if you really want that.")
+        if flag.startswith("-") and not NUMBER.match(flag) and flag not in ALLOWED_FLAGS and not allow_any:
+            return (f"EXTRA_ARGS contains {flag}, which is not on the list of llama-server flags this launcher passes "
+                    "on (speed, memory, sampling, context, chat template and similar settings). Flags that fetch "
+                    "files, open a proxy or tools, or change what llama-server serves or listens on are left out. "
+                    "Remove it, or set LP_ALLOW_ANY_ARGS=1 to pass any flag (downloads and a network --host stay "
+                    "refused).")
     return ""
 
 
@@ -392,6 +476,7 @@ class ChatServer:
         self.proc = None
         self.job = {"state": "idle"}
         self.log = collections.deque(maxlen=LOG_LINES)
+        self.api_key = ""                                   # this run's --api-key ("" when none); see start()
 
     @property
     def system(self) -> str:
@@ -414,27 +499,44 @@ class ChatServer:
             self._flags[argv] = server_flags(self.help(list(argv)))
         return self._flags[argv]
 
-    def command(self, model: Path, port=None, settings=None) -> tuple:
+    def command(self, model: Path, port=None, settings=None, key: str = "") -> tuple:
         """settings (from settings_args) go before EXTRA_ARGS: for a flag given twice the last wins, so flags the
-        user set in the environment keep winning, as in the serve scripts."""
+        user set in the environment keep winning, as in the serve scripts. key: passed as --api-key (start() gives
+        a fresh one, preview() the mask)."""
         port = self.port(port)
         model_args = ["-m", str(model)] if model is not None else []          # None: router mode (router.py)
-        return (list(self.find_server()) + model_args + ["--host", HOST, "--port", str(port)] + list(settings or [])
-                + self.extra(), port)
+        key_args = ["--api-key", key] if key else []
+        return (list(self.find_server()) + key_args + model_args + ["--host", HOST, "--port", str(port)]
+                + list(settings or []) + self.extra(), port)
+
+    def key_wanted(self) -> bool:
+        """llama-server gets its own password only when this build lists --api-key in its --help (rule 3)."""
+        return "--api-key" in self.help_flags()
 
     def extra(self) -> list:
         return str(self.environ.get("EXTRA_ARGS") or "").split()
 
     def refusal(self) -> str:
-        """Why EXTRA_ARGS may not be used (unsafe_extra), or ""."""
+        """Why EXTRA_ARGS may not be used (unsafe_extra), or "".
+        Chat-server only (the serve scripts add no key): when the launcher gives llama-server its own --api-key, a
+        user --api-key / --api-key-file would override it and the guard would get 401, even with LP_ALLOW_ANY_ARGS=1."""
+        if self.key_wanted():
+            for arg in self.extra():
+                flag = arg.partition("=")[0].replace("_", "-")
+                if flag in ("--api-key", "--api-key-file"):
+                    return (f"EXTRA_ARGS contains {flag}, but the launcher manages llama-server's password itself "
+                            "(a fresh one every run, used by the guarded address). Remove it from EXTRA_ARGS.")
         return unsafe_extra(self.extra(), self.environ)
 
     def shown(self, argv: list) -> str:
+        """The command as text, with the value of --api-key hidden: the key is never shown."""
+        argv = [MASK if i and argv[i - 1] == "--api-key" else ("--api-key=" + MASK if a.startswith("--api-key=") else a)
+                for i, a in enumerate(argv)]
         return subprocess.list2cmdline(argv) if self.system == "Windows" else shlex.join(argv)
 
     def preview(self, model: Path, port=None, check_port: bool = True, settings=None) -> dict:
         """What Start chatting would run, and whether its port is free. Starts nothing."""
-        argv, port = self.command(model, port, settings)
+        argv, port = self.command(model, port, settings, MASK if self.find_server() and self.key_wanted() else "")
         if not self.find_server():
             return {"missing": NOT_FOUND, "port": port}
         out = {"cmd": self.shown(argv), "port": port, "busy": None}
@@ -480,7 +582,8 @@ class ChatServer:
             return release(409, {"error": NOT_FOUND, "missing": True})
         if self.refusal():
             return release(409, {"error": self.refusal(), "refused": True})
-        argv, port = self.command(model, port, settings)
+        key = secrets.token_urlsafe(24) if self.key_wanted() else ""     # this run's password for llama-server
+        argv, port = self.command(model, port, settings, key)
         if port_in_use(port):
             busy = self.busy(port)
             who = busy["used_by"] or "another program (it could not be identified)"
@@ -501,6 +604,9 @@ class ChatServer:
         with self.lock:
             self.proc = proc
             self.log.clear()
+            self.api_key = key
+            if key:
+                KEYS[port] = key
             self.job = {"state": "starting", "cmd": self.shown(argv), "port": port, "model": title,
                         "model_path": str(model) if model is not None else "",
                         "url": f"http://127.0.0.1:{port}/", "pid": proc.pid, "started": time.time()}
@@ -509,11 +615,23 @@ class ChatServer:
         threading.Thread(target=self._watch, args=(proc, port, reader, ready), daemon=True).start()
         return 202, self.status()
 
+    def _drop_key(self, port: int, proc) -> None:
+        """The server `proc` is gone: forget its key (a later server on the same port gets its own). A late caller
+        holding an older process changes nothing: the check and the clearing happen under one lock."""
+        with self.lock:
+            if proc is not self.proc:
+                return
+            if self.api_key and KEYS.get(port) == self.api_key:
+                del KEYS[port]
+            self.api_key = ""
+
     def _read(self, proc) -> None:
+        with self.lock:
+            key = self.api_key                              # hidden wherever llama-server's own output repeats it
         with proc.stdout:                                   # closed when llama-server's output ends
             for line in proc.stdout:
                 with self.lock:
-                    self.log.append(line.rstrip("\r\n"))
+                    self.log.append(line.rstrip("\r\n").replace(key, MASK) if key else line.rstrip("\r\n"))
 
     def _watch(self, proc, port: int, reader=None, ready: str = "/health") -> None:
         while True:
@@ -523,6 +641,7 @@ class ChatServer:
                     return
                 state = self.job.get("state")
             if code is not None:
+                self._drop_key(port, proc)
                 if reader is not None:
                     reader.join(10)                         # report the failure with llama-server's last words
                 if state in ("starting", "running"):
@@ -550,5 +669,6 @@ class ChatServer:
             except subprocess.TimeoutExpired:
                 proc.kill()
                 proc.wait(10)
+        self._drop_key(self.job.get("port") or 0, proc)
         self._set(state="stopped", exit_code=proc.poll())
         return self.status()

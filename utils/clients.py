@@ -1,9 +1,9 @@
 """llama-cpp-launchpad: what to type into other programs to use the llama-server the setup page is running.
 
 Each entry is checked against that program's own documentation (November 2026):
-  - any OpenAI-compatible program: base URL http://127.0.0.1:PORT/v1. llama-server checks no key unless it was
-    started with --api-key, and with one model it ignores the "model" field; in router mode the field picks the model
-    (llama.cpp tools/server/README.md)
+  - any OpenAI-compatible program: base URL http://127.0.0.1:PORT/v1. llama-server checks the key it was started with
+    (--api-key; the setup page makes a new one every run and only the guard knows it), and with one model it ignores
+    the "model" field; in router mode the field picks the model (llama.cpp tools/server/README.md)
   - Open WebUI: Admin Panel > Settings > Connections > OpenAI API (as README.md of this project describes)
   - Continue: config.yaml, provider llama.cpp, apiBase without /v1 (Continue docs, model-providers/more/llamacpp)
   - aider: OPENAI_API_BASE, OPENAI_API_KEY and --model openai/<name> (aider docs, llms/openai-compat)
@@ -12,7 +12,8 @@ Each entry is checked against that program's own documentation (November 2026):
 A command is given only when its program was found (rule 3), written for this OS's shell.
 
 guarded: the port of the guard's audit address (guard.AuditProxy) in front of llama-server, or 0 when it is not
-running. Agents get that address, so their replies and tool calls are checked; the direct address stays available.
+running. Every program gets that address (any key works there, e.g. sk-local: the guard sends llama-server's own key),
+so replies and tool calls are checked. The direct address needs llama-server's own key, which is never shown.
 
 Python standard library only. Pure: it builds text and touches nothing.
 """
@@ -60,25 +61,39 @@ def snippets(port: int, models: list, system: str, which, guarded: int = 0) -> l
     names = ", ".join(models) if models else first
     note = ("Every request names the model it wants; llama.cpp loads it when asked." if several else
             "With one model, llama-server answers whatever model name is asked for, so any name works.")
-    checked = f"\nGuarded address (checked by the guard): http://127.0.0.1:{guarded}/v1" if guarded else ""
+    # llama-server is started with a key of its own (new every run, never shown); the guard adds it to what it passes
+    # on. So the guarded address takes any key, and every program is pointed there when the guard is running.
+    api = f"http://127.0.0.1:{guarded}" if guarded else base
+    if guarded:
+        address = (f"Address (base URL): {api}/v1 (the guarded address: every reply is checked by the guard)\n"
+                   f"API key: any text, e.g. {KEY} (the guard adds llama-server's own key)\n"
+                   f"Not {base}/v1: that address needs llama-server's own key, which is made new every run and is "
+                   "not shown.\n")
+    else:
+        address = (f"Address (base URL): {base}/v1\n"
+                   "API key: llama-server has a key of its own, made new every run and not shown, so this address "
+                   "needs it. The guarded address (once the guard is running) takes any text, e.g. "
+                   f"{KEY}: use that one.\n")
+    docker = ("Open WebUI in Docker cannot reach the guarded address (the guard answers only 127.0.0.1 and localhost) "
+              "and has no key for llama-server's own address, so run Open WebUI outside Docker." if guarded else
+              f"Open WebUI in Docker would use http://host.docker.internal:{port}/v1, which needs llama-server's own "
+              "key; start the chat from the setup page so the guarded address exists.")
     out = [
         {"id": "openai", "label": "Any program that speaks the OpenAI API", "kind": "values", "note": note,
-         "text": f"Address (base URL): {base}/v1{checked}\nAPI key: any text, e.g. {KEY} (it is not checked)\n"
-                 f"Model{'s' if several else ''}: {names}"},
-        opencode(f"http://127.0.0.1:{guarded}" if guarded else base, models, bool(guarded)),
+         "text": f"{address}Model{'s' if several else ''}: {names}"},
+        opencode(api, models, bool(guarded)),
         {"id": "open-webui", "label": "Open WebUI", "kind": "values",
-         "note": "Then pick the model in a new chat. See the README for starting Open WebUI on port 3000.",
-         "text": f"Admin Panel > Settings > Connections > OpenAI API\nURL: {base}/v1 "
-                 f"(Open WebUI in Docker: http://host.docker.internal:{port}/v1)\nAPI key: {KEY}"},
+         "note": "Then pick the model in a new chat. See the README for starting Open WebUI on port 3000. " + docker,
+         "text": f"Admin Panel > Settings > Connections > OpenAI API\nURL: {api}/v1\nAPI key: {KEY}"},
         {"id": "continue", "label": "Continue (VS Code, JetBrains): config.yaml", "kind": "file",
          "note": "Add this to Continue's config.yaml (or add the model entry to the models you have).",
          "text": "name: Local llama.cpp\nversion: 0.0.1\nschema: v1\n\nmodels:\n"
-                 + "".join(f"  - name: {m}\n    provider: llama.cpp\n    model: {m}\n    apiBase: {base}\n"
-                           for m in (models or [first]))},
+                 + "".join(f"  - name: {m}\n    provider: llama.cpp\n    model: {m}\n    apiBase: {api}\n"
+                           f"    apiKey: {KEY}\n" for m in (models or [first]))},
     ]
     if which("aider"):
-        cmd = (f'$env:OPENAI_API_BASE="{base}/v1"; $env:OPENAI_API_KEY="{KEY}"; aider --model openai/{first}'
-               if system == "Windows" else f"OPENAI_API_BASE={base}/v1 OPENAI_API_KEY={KEY} aider --model openai/{first}")
+        cmd = (f'$env:OPENAI_API_BASE="{api}/v1"; $env:OPENAI_API_KEY="{KEY}"; aider --model openai/{first}'
+               if system == "Windows" else f"OPENAI_API_BASE={api}/v1 OPENAI_API_KEY={KEY} aider --model openai/{first}")
         out.append({"id": "aider", "label": "aider (in your project's folder)", "kind": "cmd", "text": cmd,
                     "note": "aider may warn that it does not know this model; that is expected."})
     else:

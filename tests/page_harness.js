@@ -328,6 +328,24 @@ const scenarios = {
     if (!p.text("others").includes("Fresh Hub Model")) return "new search results missing: " + p.text("others");
   },
 
+  async "GET requests that ask the network carry the page token"() {
+    const seen = {};
+    const p = makePage({
+      routes: (path, opts) => {
+        seen[path] = opts && opts.headers && opts.headers["X-LP-Token"];
+        if (path === "/api/state") return STATE;
+        if (path === "/api/progress") return { state: "idle" };
+        if (path === "/api/recommend") return { models: [{ id: "c1", title: "Chat Model", verdict: "smooth", where: "cpu", size_h: "1 GB", have: false, note: "" }] };
+        if (path === "/api/more") return { models: [] };
+        return {};
+      },
+    });
+    await p.start();
+    p.button("tiles", "General chat").click(); await p.settle();
+    await p.click("more-btn");
+    if (seen["/api/more"] !== STATE.token) return "/api/more went without the token: " + JSON.stringify(seen);
+  },
+
   async "a failed Hub search shows a message and can be tried again"() {
     let n = 0;
     const p = makePage({
@@ -1125,6 +1143,22 @@ const scenarios = {
     if (!p.button("chat-box", "Start chatting")) return "cannot start again after stopping";
   },
 
+  async "a running chat with no guarded address shows why instead of an Open the chat link"() {
+    const why = "The guarded address could not be opened. Stop other programs that use ports near it, then start the chat again.";
+    const NOGUARD = { ...RUNNING, url: null, guard_error: why };
+    const p = makePage({ routes: chatRoutes({ chats: [IDLE_CHAT, NOGUARD, NOGUARD, NOGUARD] }) });
+    await p.start();
+    await p.advance(1000);
+    p.button("done-next", "Start chatting").click(); await p.settle();
+    await p.advance(3000);
+    const box = p.el("chat-box");
+    if (!/running|loaded/i.test(p.text("chat-box"))) return "never showed running: " + p.text("chat-box");
+    if (findEl(box, (e) => e.getAttribute && e.getAttribute("href") && /Open the chat/.test(e.text()))) return "an Open the chat link was offered";
+    if (/null|undefined/.test(p.text("chat-box"))) return "a missing address was printed: " + p.text("chat-box");
+    if (!p.text("chat-box").includes("start the chat again")) return "the way out is not said: " + p.text("chat-box");
+    if (!p.button("chat-box", "Stop")) return "no Stop";
+  },
+
   async "a failed start shows why and llama-server's own output"() {
     const failed = { state: "failed", error: "llama-server stopped before it was ready (exit code 1).", cmd: PREVIEW.cmd,
       log: ["fake llama-server args", "error: failed to load model 'm.gguf'"], model: "M" };
@@ -1290,6 +1324,20 @@ Object.assign(scenarios, {
       version: "version: 1", checksum: "none-published", shadowed: "" })] }) });
     await p.start();
     if (!/no checksum/i.test(p.text("llama-body"))) return "no checksum note: " + p.text("llama-body");
+  },
+
+  async "an install without a published checksum shows the warning as a visible notice, not a tooltip"() {
+    const warning = "WARNING: this build could not be verified against a published SHA-256; only its size was checked.";
+    const p = makePage({ hash: "#llama", routes: llamaRoutes({ infos: [job({ state: "done", path: "/p/proj/bin/llama-server",
+      version: "version: 1", checksum: "none-published", warning, shadowed: "" })] }) });
+    await p.start();
+    const notice = findEl(p.el("llama-body"), (e) => e.className === "notice warn" && e.text && e.text().includes("could not be verified"));
+    if (!notice) return "no warning notice: " + p.text("llama-body");
+    if (notice.getAttribute("title")) return "warning is only a tooltip";
+    const ok = makePage({ hash: "#llama", routes: llamaRoutes({ infos: [job({ state: "done", path: "/p/proj/bin/llama-server",
+      version: "version: 1", checksum: "verified", warning: "", shadowed: "" })] }) });
+    await ok.start();
+    if (/could not be verified|WARNING/.test(ok.text("llama-body"))) return "warning shown for a verified install: " + ok.text("llama-body");
   },
 
   async "a failed install shows why, llama-server's output, and offers the CPU build"() {

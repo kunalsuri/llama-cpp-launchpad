@@ -126,8 +126,19 @@ DOWNLOAD_ERRORS = {
     "checksum": "The downloaded file does not match the SHA-256 checksum Hugging Face publishes, so it was not kept. "
                 "Press Try again to download it from the start.",
 }
-CSP = ("default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
-       "img-src data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+# Scripts run only with the per-response nonce (see page_with_nonce): no inline handlers, no eval, nothing injected
+# can run. style-src keeps 'unsafe-inline' on purpose: the pages use inline style="" attributes and CSS cannot run
+# code here, so the risk is lower; the cost of removing them is not worth it.
+CSP_TEMPLATE = ("default-src 'none'; script-src {script}; style-src 'unsafe-inline'; "
+                "img-src data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+CSP = CSP_TEMPLATE.format(script="'none'")             # answers that are not pages run no script at all
+
+
+def page_with_nonce(path: Path) -> tuple[bytes, str]:
+    """-> (the page with a fresh nonce on its <script> tags, the CSP that allows exactly those scripts)."""
+    nonce = secrets.token_urlsafe(18)
+    html = re.sub(rb"<script(?=[\s>])", f'<script nonce="{nonce}"'.encode(), path.read_bytes())
+    return html, CSP_TEMPLATE.format(script=f"'nonce-{nonce}'")
 
 
 def find_program(tool: dict, program: str, probe) -> tuple:
@@ -160,6 +171,11 @@ def shown_path(path: Path) -> str:
         return str(Path(path).resolve().relative_to(detect_tools.ROOT.resolve()))
     except ValueError:
         return str(path)
+
+
+NO_GUARD_ADDRESS = ("The guarded address could not be opened (no free port), and llama-server's own address needs a "
+                    "password that is not shown, so nothing can connect yet. Stop other programs that use ports "
+                    "near it, then start the chat again.")
 
 
 class App:
@@ -271,6 +287,7 @@ class App:
                     self.guard.clear_model("All my models is running: the chat templates of those model files were "
                                            "not checked. Start one model on its own to check its template.")
                 proxy = guard.AuditProxy(self.guard, c["port"])
+                proxy.upstream_key = self.chat.api_key        # llama-server's per-run --api-key ("" when none)
                 if proxy.start(c["port"] + 1 if c["port"] < 65535 else 0):
                     self.guard_proxy = proxy
                     self.guard.record("info", "session", f"Guarded address for agents: http://127.0.0.1:{proxy.port}/v1")
@@ -279,6 +296,19 @@ class App:
                                                          "not checked. Stop other programs and start the chat again.")
             if pid is not None:
                 self.guard.check_network(pid)
+
+    def chat_view(self) -> dict:
+        """The chat's status for the page. With a per-run --api-key, llama-server's own port refuses requests without
+        the key, so "Open the chat" links to the guarded address, which adds it (security audit item A)."""
+        c = self.chat.status()
+        if c.get("state") == "running" and self.chat.api_key:
+            if self.guard_proxy is None or self.guard_pid != c.get("pid"):     # not yet, or a previous run's
+                self.guard_tick()
+            if self.guard_proxy is not None:
+                c["url"] = f"http://127.0.0.1:{self.guard_proxy.port}/"
+            else:                                       # the direct address needs the hidden key: do not offer it
+                c["url"], c["guard_error"] = None, NO_GUARD_ADDRESS
+        return c
 
     def guard_status(self) -> dict:
         c = self.chat.status()
@@ -309,7 +339,7 @@ class App:
             "installed": ms.state_get("installed"),
             "os": os_name(self.probe.system),
             "serve_cmd": serve_cmd(self.probe.system),
-            "chat": self.chat.status(),
+            "chat": self.chat_view(),
         }
 
     # --- Start chatting ------------------------------------------------------------------------------
@@ -472,7 +502,7 @@ class App:
 
     def chat_status(self, mid=None, preset=None, ctx=None, spec=None, think=None) -> dict:
         """spec / think: None = not given, so a remembered choice (or off) is used; otherwise what the page shows."""
-        out = {"chat": self.chat.status()}
+        out = {"chat": self.chat_view()}
         if mid:
             found, _ = self._chat_model(mid)
             if found:
@@ -501,6 +531,8 @@ class App:
         if c.get("pid") != self.guard_pid:  # running before the watch thread's next round: guard it now
             self.guard_tick()
         guarded = self.guard_proxy.port if self.guard_proxy is not None else 0
+        if not guarded and self.chat.api_key:
+            return {"error": NO_GUARD_ADDRESS}
         return {"clients": clients.snippets(c["port"], names, self.probe.system, self.probe.which, guarded=guarded)}
 
     def chat_start(self, body: dict):
@@ -724,6 +756,8 @@ class App:
                   app's .part file), so it is labelled as such. Only when curl is on PATH; Windows needs curl.exe,
                   because `curl` in Windows PowerShell 5 is an alias of Invoke-WebRequest and rejects -L / -o."""
         system, repo, files = self.probe.system, offer["repo"], offer["files"]
+        if not all(self.ms.hf_name_ok(repo, f) for f, _ in files):      # a name like x$(cmd) never reaches a shell
+            return []
         # A split model is resumed whole. A download started in a terminal is only known by its first shard (and
         # the whole size), so a shard name alone also means "split": never --file one shard, never curl one shard.
         single = len(files) == 1 and not SHARD.search(files[0][0])
@@ -940,14 +974,14 @@ def make_handler(app: App):
             host = (self.headers.get("Host") or "").rsplit(":", 1)
             return host[0] in ("127.0.0.1", "localhost") and (len(host) == 2 and host[1] == str(self.server.server_address[1]))
 
-        def send(self, code: int, body: bytes, ctype: str) -> None:
+        def send(self, code: int, body: bytes, ctype: str, csp: str = CSP) -> None:
             self.send_response(code)
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("X-Frame-Options", "DENY")
-            self.send_header("Content-Security-Policy", CSP)
+            self.send_header("Content-Security-Policy", csp)
             self.send_header("Referrer-Policy", "no-referrer")
             self.end_headers()
             self.wfile.write(body)
@@ -965,14 +999,21 @@ def make_handler(app: App):
             use = use if use in USES else "chat"
             if url.path == "/":
                 try:
-                    return self.send(200, PAGE.read_bytes(), "text/html; charset=utf-8")
+                    html, csp = page_with_nonce(PAGE)
+                    return self.send(200, html, "text/html; charset=utf-8", csp)
                 except OSError:
                     return self.reply(500, {"error": "ui/setup/index.html is missing"})
             if url.path == "/guard":
                 try:
-                    return self.send(200, GUARD_PAGE.read_bytes(), "text/html; charset=utf-8")
+                    html, csp = page_with_nonce(GUARD_PAGE)
+                    return self.send(200, html, "text/html; charset=utf-8", csp)
                 except OSError:
                     return self.reply(500, {"error": "ui/guard/index.html is missing"})
+            # GETs that ask the network or write caches are not safe to leave open: a web page can fire a GET with
+            # <img src>. They need the page token (which only a script that read /api/state has), like a POST.
+            if (url.path in ("/api/more", "/api/llama", "/api/vision") or (url.path == "/api/radar" and (q.get("sync") or ["0"])[0] == "1")) \
+                    and not secrets.compare_digest(self.headers.get("X-LP-Token") or "", app.token):
+                return self.reply(403, {"error": "forbidden"})
             if url.path == "/api/guard":
                 return self.reply(200, app.guard_status())
             if url.path == "/api/state":

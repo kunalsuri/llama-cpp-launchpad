@@ -780,7 +780,9 @@ async function goHome() {
 }
 
 async function api(path, body) {
-  const opts = body ? { method: "POST", headers: { "Content-Type": "application/json", "X-LP-Token": S.token }, body: JSON.stringify(body) } : {};
+  // The token goes on every request: the GETs that ask the network (/api/more, /api/llama, /api/radar?sync=1) need it too.
+  const opts = body ? { method: "POST", headers: { "Content-Type": "application/json", "X-LP-Token": S.token }, body: JSON.stringify(body) }
+    : { headers: { "X-LP-Token": S.token || "" } };
   const r = await fetch(path, opts);
   return r.json();
 }
@@ -1242,9 +1244,9 @@ function renderChat(c) {
     box.replaceChildren(h("p", {}, h("b", {}, "Starting llama-server with " + c.model + "… "), "Loading the model can take a minute."),
       h("div", { class: "progress busy" }, h("i", {})), h("div", { class: "actions" }, stopButton(stopped)), ...cmd, chatLog(c, false));
   } else if (c.state === "running") {
-    box.replaceChildren(h("p", {}, h("b", {}, "The chat is running. "), c.model + " answers at " + c.url),
-      h("div", { class: "actions" }, h("a", { class: "btn", href: c.url, target: "_blank", rel: "noopener noreferrer" }, icon("external"), "Open the chat"),
-        stopButton(stopped)), ...cmd, clientsPanel(), chatLog(c, false));
+    box.replaceChildren(h("p", {}, h("b", {}, "The chat is running. "), c.url ? c.model + " answers at " + c.url : c.model + " is loaded."),
+      ...(c.url ? [] : [guardMissing(c)]),
+      h("div", { class: "actions" }, openChatLink(c, "btn"), stopButton(stopped)), ...cmd, clientsPanel(), chatLog(c, false));
   } else if (c.state === "failed") {
     box.replaceChildren(h("div", { class: "notice warn", role: "status" }, icon("alert"), h("div", { class: "notice-body" }, c.error || "llama-server stopped.")),
       h("div", { class: "actions" }, again("Try again")), ...cmd, chatLog(c, true));
@@ -1342,6 +1344,7 @@ function llamaJob(L) {
       : j.checksum === "none-published" ? "GitHub publishes no checksum for this download, so only its size was checked." : "";
     return [h("div", { class: "notice info", role: "status" }, icon("check"), h("div", { class: "notice-body" },
         h("b", {}, "llama.cpp is installed. "), (j.version || "") + " at " + (j.path || ""), check ? h("p", { class: "muted", style: "margin:6px 0 0" }, check) : null)),
+      j.warning ? h("div", { class: "notice warn", role: "alert" }, icon("alert"), h("div", { class: "notice-body" }, j.warning)) : null,
       j.shadowed ? h("div", { class: "notice warn", role: "status" }, icon("alert"), h("div", { class: "notice-body" }, j.shadowed)) : null,
       h("div", { class: "actions" }, h("button", { class: "btn", onclick: llamaContinue }, lastDone ? "Back to your model" : "Continue")), log];
   }
@@ -1543,6 +1546,13 @@ function clientsPanel() {
   loadClients(body);
   return h("details", { class: "explain" }, h("summary", {}, icon("layers"), "Use it from other programs"), body);
 }
+// "Open the chat" goes to the guarded address. When that could not be opened, c.url is null and the way out is said.
+function openChatLink(c, cls) {
+  return c.url ? h("a", { class: cls, href: c.url, target: "_blank", rel: "noopener noreferrer" }, icon("external"), "Open the chat") : null;
+}
+function guardMissing(c) {
+  return h("div", { class: "notice warn", role: "status" }, icon("alert"), h("div", { class: "notice-body" }, c.guard_error || "The chat has no address to open."));
+}
 async function loadClients(body) {
   let d = null;
   try { d = await api("/api/clients"); } catch (e) {}
@@ -1570,7 +1580,7 @@ function renderRouter() {
         "Programs that use the OpenAI API (Open WebUI, Continue, …) ask for one by name; llama.cpp loads it then, one at a time." + idleText(r)),
       h("ul", { class: "reasons" }, c.router.map((n) => h("li", {}, h("code", {}, n)))),
       c.state === "running" ? clientsPanel() : null,
-      h("div", { class: "actions" }, c.state === "running" ? h("a", { class: "btn small", href: c.url, target: "_blank", rel: "noopener noreferrer" }, icon("external"), "Open the chat") : null,
+      h("div", { class: "actions" }, c.state === "running" ? openChatLink(c, "btn small") : null,
         h("button", { class: "btn small ghost", onclick: stopRouter }, "Stop")));
   } else if (r && r.available) {
     if (c.router && c.state === "failed")                 // the last try did not start: say why, with its output
@@ -1982,8 +1992,9 @@ function renderWarn() {
   if (c.state === "starting" || c.state === "running") {          // started from this page earlier: Open / Stop
     warn.append(h("div", { class: "notice info", role: "status" }, icon("chat"), h("div", { class: "notice-body" },
       h("b", {}, c.state === "running" ? "A chat is running with " + c.model + ". " : "A chat is starting with " + c.model + ". "),
+      c.state === "running" && !c.url ? h("div", {}, c.guard_error || "") : null,
       h("div", { class: "actions" },
-        c.state === "running" ? h("a", { class: "btn small", href: c.url, target: "_blank", rel: "noopener noreferrer" }, icon("external"), "Open the chat") : null,
+        c.state === "running" ? openChatLink(c, "btn small") : null,
         h("button", { class: "btn small ghost", onclick: async () => {
           try { S.chat = await api("/api/chat/stop", {}); } catch (e) { return; }
           renderWarn();

@@ -51,6 +51,33 @@ from hardware import Hw, detect_hw, find_llama_server, run_cmd
 ROOT =Path(__file__).resolve().parent.parent
 HF_API = os.environ.get("HF_API", "https://huggingface.co/api")
 HF_BASE = os.environ.get("HF_BASE", "https://huggingface.co")
+HF_REPO = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,95}/[A-Za-z0-9][A-Za-z0-9._-]{0,95}")
+HF_FILE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,200}(/[A-Za-z0-9_][A-Za-z0-9._-]{0,200}){0,4}")
+
+
+def hf_name_ok(repo: str, file: str) -> bool:
+    """Plain Hugging Face names only. Names come from the Hub (and maybe, later, from MCP tools): no path tricks
+    (.., \\, C:, /abs) and no character a shell acts on, since names also go into commands the user pastes."""
+    return bool(HF_REPO.fullmatch(repo or "") and HF_FILE.fullmatch(file or ""))
+
+
+def redirect_ok(url: str) -> bool:
+    return url.lower().startswith("https://")
+
+
+class _HttpsOnly(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not redirect_ok(newurl):
+            raise urllib.error.URLError(f"refused a redirect away from https: {newurl}")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+_HTTPS = urllib.request.build_opener(_HttpsOnly)
+
+
+def urlopen(req, timeout):
+    """urllib's urlopen, except that a redirect may not leave https (a model is never fetched over plain http)."""
+    return _HTTPS.open(req, timeout=timeout)
 USER_AGENT = "llama-cpp-launchpad"
 
 # Checked for new uploads:
@@ -337,7 +364,7 @@ def recommend(use: str, hw: Hw, catalog: list | None = None) -> list:
 # --- Hugging Face discovery --------------------------------------------------------------------
 def http_get(url: str, timeout: int = 25) -> str:
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    with urlopen(req, timeout=timeout) as resp:
         return resp.read().decode("utf-8")
 
 
@@ -354,7 +381,7 @@ HEADER_BYTES = 8 * 1048576      # a model's metadata, read before its vocabulary
 def http_open(url: str, headers: dict):
     """An open binary response (a context manager). Used to read the first megabytes of a model file."""
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Range": headers.get("Range", "")})
-    return urllib.request.urlopen(req, timeout=int(os.environ.get("LP_HTTP_TIMEOUT", "25")))
+    return urlopen(req, timeout=int(os.environ.get("LP_HTTP_TIMEOUT", "25")))
 
 
 def remote_header(repo: str, file: str):
@@ -476,7 +503,7 @@ def fetch_file(url: str, dest_part: Path, size: int, on_progress=None) -> None:
     headers = {"User-Agent": USER_AGENT}
     if have:
         headers["Range"] = f"bytes={have}-"
-    with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=60) as resp:
+    with urlopen(urllib.request.Request(url, headers=headers), timeout=60) as resp:
         if have and resp.status != 206:      # server ignored Range: start over
             have = 0
         with open(dest_part, "ab" if have else "wb") as out:
@@ -559,6 +586,10 @@ def download(repo: str, file: str, size: int, on_progress=None):
     except one whose checksum is wrong: that one is emptied so the next try starts over)."""
     global last_download_error
     last_download_error = ""
+    if not hf_name_ok(repo, file):
+        err(f"{Style.RED}Not a plain Hugging Face name{Style.R}: {repo!r} / {file!r}. Nothing was downloaded.")
+        last_download_error = "name"
+        return None
     dest, _ = local_path(repo, file, size)
     part = dest.with_name(dest.name + ".part")
     models_dir().mkdir(parents=True, exist_ok=True)

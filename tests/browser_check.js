@@ -64,6 +64,7 @@ async function chatFlow(browser) {
     const page = await browser.newPage({ viewport: { width, height } });
     const errors = [];
     page.on("pageerror", (e) => errors.push(String(e)));
+    page.on("console", (m) => { if (m.type() === "error") errors.push(m.text()); });   // a CSP violation shows up here
     let problems = [];
     try {
       await openView(page, "");
@@ -129,6 +130,7 @@ async function chatFlow(browser) {
       const page = await context.newPage();
       const errors = [];
       page.on("pageerror", (e) => errors.push(String(e)));
+      page.on("console", (m) => { if (m.type() === "error") errors.push(m.text()); });   // a CSP violation shows up here
       try {
         await openView(page, "");
         await page.getByRole("button", { name: /General chat/ }).click();

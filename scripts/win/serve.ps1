@@ -29,12 +29,67 @@ $UiChoice     = (Get-Setting 'UI' '').ToLower()
 # --- Guard rails on EXTRA_ARGS (same rules as utils/chat_server.py unsafe_extra) --------------------------------
 # llama-server always listens on this computer only (--host 127.0.0.1 below). EXTRA_ARGS come last and would win,
 # so a network --host (unless LP_ALLOW_LAN=1) and flags that make llama-server download a model by itself are refused.
+# Any flag that is not in $AllowedFlags is refused too (LP_ALLOW_ANY_ARGS=1 turns that off; the download refusal and
+# the --host rule stay). $AllowedFlags is the same list as utils/chat_server.py (tests/test_harness.py compares them).
+$AllowedFlags = '
+-t --threads -tb --threads-batch -C --cpu-mask -Cr --cpu-range --cpu-strict --prio --poll -Cb --cpu-mask-batch
+-Crb --cpu-range-batch --cpu-strict-batch --prio-batch --poll-batch
+-c --ctx-size -n --predict --n-predict -b --batch-size -ub --ubatch-size --keep --swa-full -fa --flash-attn
+--perf --no-perf -e --escape --no-escape
+--rope-scaling --rope-scale --rope-freq-base --rope-freq-scale --yarn-orig-ctx --yarn-ext-factor
+--yarn-attn-factor --yarn-beta-slow --yarn-beta-fast
+-kvo --kv-offload -nkvo --no-kv-offload --repack -nr --no-repack --no-host -ctk --cache-type-k -ctv --cache-type-v
+-lm --load-mode -lzm --lazy-mode --mmap --no-mmap --mlock --numa -dev --device
+-ot --override-tensor -cmoe --cpu-moe -ncmoe --n-cpu-moe --moe-cache-mib --moe-cache-cpu-share -ncffn --n-cpu-ffn
+-ngl --gpu-layers --n-gpu-layers -sm --split-mode -ts --tensor-split -mg --main-gpu
+-fit --fit -fitt --fit-target -fitc --fit-ctx --check-tensors --override-kv --op-offload --no-op-offload
+--lora --lora-scaled --lora-init-without-apply
+--control-vector --control-vector-scaled --control-vector-layer-range
+--log-disable --log-colors --log-jsonl --no-log-jsonl -v --verbose --log-verbose -lv --verbosity --log-verbosity
+--log-prefix --no-log-prefix --log-timestamps --no-log-timestamps --offline
+--spec-draft-type-k -ctkd --cache-type-k-draft --spec-draft-type-v -ctvd --cache-type-v-draft
+--samplers -s --seed --sampler-seq --sampling-seq --ignore-eos --temp --temperature --top-k --top-p --min-p
+--top-nsigma --top-n-sigma --xtc-probability --xtc-threshold --typical --typical-p --repeat-last-n
+--repeat-penalty --presence-penalty --frequency-penalty --dry-multiplier --dry-base --dry-allowed-length
+--dry-penalty-last-n --dry-sequence-breaker --adaptive-target --adaptive-decay --dynatemp-range --dynatemp-exp
+--mirostat --mirostat-lr --mirostat-ent -l --logit-bias --grammar --grammar-file -j --json-schema -jf
+--json-schema-file -bs --backend-sampling --defrag-thold
+--spec-draft-threads -td --threads-draft --spec-draft-threads-batch -tbd --threads-batch-draft
+--spec-draft-cpu-mask -Cd --cpu-mask-draft --spec-draft-cpu-range -Crd --cpu-range-draft
+--spec-draft-cpu-strict --cpu-strict-draft --spec-draft-prio --prio-draft --spec-draft-poll --poll-draft
+--spec-draft-cpu-mask-batch -Cbd --cpu-mask-batch-draft --spec-draft-cpu-strict-batch --cpu-strict-batch-draft
+--spec-draft-prio-batch --prio-batch-draft --spec-draft-poll-batch --poll-batch-draft
+--spec-draft-override-tensor -otd --override-tensor-draft --spec-draft-cpu-moe -cmoed --cpu-moe-draft
+--spec-draft-n-cpu-moe --spec-draft-ncmoe -ncmoed --n-cpu-moe-draft --spec-draft-n-max --spec-draft-n-min
+--spec-draft-n-ubatch --spec-synth-len --spec-synth-rates --spec-draft-p-split --draft-p-split --spec-draft-p-min
+--draft-p-min --spec-draft-backend-sampling --no-spec-draft-backend-sampling --spec-draft-sampling
+--spec-draft-device -devd --device-draft --spec-draft-ngl -ngld --gpu-layers-draft --n-gpu-layers-draft
+--spec-draft-model -md --model-draft --spec-type
+--spec-ngram-mod-n-min --spec-ngram-mod-n-max --spec-ngram-mod-n-match
+--spec-ngram-simple-size-n --spec-ngram-simple-size-m --spec-ngram-simple-min-hits
+--spec-ngram-map-k-size-n --spec-ngram-map-k-size-m --spec-ngram-map-k-min-hits
+--spec-ngram-map-k4v-size-n --spec-ngram-map-k4v-size-m --spec-ngram-map-k4v-min-hits
+--kv-unified-per-slot -ctxcp --ctx-checkpoints --swa-checkpoints -cms --checkpoint-min-step -cram --cache-ram
+-kvu --kv-unified -no-kvu --no-kv-unified --cache-idle-slots --no-cache-idle-slots
+--context-shift --no-context-shift -r --reverse-prompt -sp --special --warmup --no-warmup --spm-infill --pooling
+-np --parallel -cb --cont-batching -nocb --no-cont-batching
+-mm --mmproj --mmproj-auto --no-mmproj --no-mmproj-auto --mmproj-offload --no-mmproj-offload -mmdev
+--mmproj-device --image-min-tokens --image-max-tokens --mtmd-batch-max-tokens --video-fps
+--video-timestamp-interval -a --alias --tags --embd-normalize --host
+--ui --webui --no-ui --no-webui --embedding --embeddings --rerank --reranking --chat-template-kwargs
+-to --timeout --sse-ping-interval --threads-http --cache-prompt --no-cache-prompt --cache-reuse --metrics
+--slots --no-slots -sps --slot-prompt-similarity --sleep-idle-seconds --tts-lang --tts-voice
+--jinja --no-jinja --reasoning-format -rea --reasoning --reasoning-effort --reasoning-budget
+--reasoning-budget-message --reasoning-preserve --no-reasoning-preserve --chat-template --chat-template-file
+--skip-chat-parsing --no-skip-chat-parsing --prefill-assistant --no-prefill-assistant
+'
+$AllowedList = @($AllowedFlags -split '\s+' | Where-Object { $_ })
 $extraList = @($ExtraArgs -split '\s+' | Where-Object { $_ })
 for ($i = 0; $i -lt $extraList.Count; $i++) {
     $a = $extraList[$i]
     $flag = ($a -split '=', 2)[0]
     if ($flag.StartsWith('--')) { $flag = $flag.Replace('_', '-') }   # llama.cpp reads _ as - in long option names
-    if ($flag -cmatch '^(-hf[a-z]*|--hf-[a-z-]+|-mu|--model-url|-dr|--docker-repo)$') {
+    if ($flag -cmatch '^(-hf[a-z]*|--hf-[a-z-]+|-mu|--model-url|-mmu|--mmproj-url|-dr|--docker-repo|--(embd-gemma|fim-qwen-[0-9.]+b|gpt-oss-[0-9]+b|vision-gemma-[0-9]+b)-(default|spec))$') {
         Write-Host "EXTRA_ARGS contains $flag, which makes llama-server download a model by itself (no SHA-256 check). Download models with the setup page instead." -ForegroundColor Red
         exit 2
     }
@@ -47,6 +102,10 @@ for ($i = 0; $i -lt $extraList.Count; $i++) {
             Write-Host "EXTRA_ARGS asks llama-server to listen on $value, which lets other computers on your network use the model, with no password. Remove --host from EXTRA_ARGS, or set LP_ALLOW_LAN=1 if you really want that." -ForegroundColor Red
             exit 2
         }
+    }
+    if ((Get-Setting 'LP_ALLOW_ANY_ARGS' '') -ne '1' -and $flag.StartsWith('-') -and $flag -cnotmatch '^-[0-9.]' -and $AllowedList -cnotcontains $flag) {
+        Write-Host "EXTRA_ARGS contains $flag, which is not on the list of llama-server flags this launcher passes on (speed, memory, sampling, context, chat template and similar settings). Flags that fetch files, open a proxy or tools, or change what llama-server serves or listens on are left out. Remove it, or set LP_ALLOW_ANY_ARGS=1 to pass any flag (downloads and a network --host stay refused)." -ForegroundColor Red
+        exit 2
     }
 }
 

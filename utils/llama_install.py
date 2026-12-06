@@ -46,6 +46,9 @@ REDIRECT_SUFFIX = ".githubusercontent.com"
 STAGING = ".launchpad-install"
 USER_AGENT = "llama-cpp-launchpad"
 BREW_CMD = ["install", "llama.cpp"]
+NO_CHECKSUM_WARNING = ("WARNING: this llama.cpp build could not be verified against a published SHA-256 checksum. "
+                       "Only its size was checked, and that size comes from the same listing as the download, "
+                       "so it does not prove the file is genuine.")
 KIND_LABEL = {"cuda": "CUDA build for your NVIDIA graphics card", "vulkan": "Vulkan build for your graphics card",
               "cpu": "CPU build"}
 
@@ -479,7 +482,7 @@ def extract(archive: Path, dest: Path) -> None:
                     shutil.copyfileobj(src, out)
                 mode = (info.external_attr >> 16) & 0o777
                 if os.name != "nt":
-                    os.chmod(target, mode or 0o755)
+                    os.chmod(target, (mode & 0o755) or 0o755)     # never writable by group or others
         return
     with tarfile.open(archive, "r:gz") as tf:
         members = [m for m in tf.getmembers() if not m.isdir()]
@@ -500,7 +503,7 @@ def extract(archive: Path, dest: Path) -> None:
             with tf.extractfile(m) as src, open(target, "wb") as out:
                 shutil.copyfileobj(src, out)
             if os.name != "nt":
-                os.chmod(target, (m.mode & 0o777) or 0o644)
+                os.chmod(target, (m.mode & 0o755) or 0o644)
         for rel, linkname in links:                         # same-folder links (libllama.so.0 -> libllama.so.0.0.1)
             target = _inside(dest, dest.joinpath(*rel.parts))
             source = target.parent / linkname
@@ -751,4 +754,7 @@ class Installer:
         self._say(f"Installed: {found} ({version})")
         if self.on_done:
             self.on_done()
-        self._end(state="done", path=found, version=version, checksum=checksum, shadowed=shadowed)
+        warning = NO_CHECKSUM_WARNING if checksum == "none-published" else ""
+        if warning:
+            self._say(warning)
+        self._end(state="done", path=found, version=version, checksum=checksum, warning=warning, shadowed=shadowed)

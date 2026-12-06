@@ -18,6 +18,22 @@ import hardware
 import hf_radar
 
 
+class TestHttpJson(unittest.TestCase):
+    def test_a_reply_larger_than_the_limit_is_not_read_whole(self):
+        """Security: a hostile or broken server could send an endless reply; at most MAX_REPLY bytes are read."""
+        class Reply(io.BytesIO):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+        with mock.patch.object(hf_radar, "MAX_REPLY", 100):
+            with mock.patch.object(hf_radar.urllib.request, "urlopen", return_value=Reply(b"[" + b"1," * 500 + b"1]")):
+                self.assertIsNone(hf_radar.http_json("https://huggingface.co/api/models"))
+            with mock.patch.object(hf_radar.urllib.request, "urlopen", return_value=Reply(b"[1, 2]")):
+                self.assertEqual(hf_radar.http_json("https://huggingface.co/api/models"), [1, 2])
+
+
 class TestRadarClusters(unittest.TestCase):
     def test_classify_coding(self):
         meta = {"id": "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF", "tags": ["code"]}

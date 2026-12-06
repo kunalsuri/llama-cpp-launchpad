@@ -127,8 +127,10 @@ class TestSourceAudit(unittest.TestCase):
 
     def test_http_goes_through_one_function_and_sends_no_personal_data(self):
         text = (UTILS / "model_setup.py").read_text(encoding="utf-8")
-        self.assertEqual(text.count("urllib.request.urlopen("), 3,
+        self.assertEqual(len(re.findall(r"(?<!def )(?<![\w.])urlopen\(", text)), 3,
                          "only http_get, fetch_file and http_open (the first megabytes of a model file) touch the network")
+        self.assertNotIn("urllib.request.urlopen(", text, "every request goes through urlopen(), which keeps https")
+        self.assertIn("build_opener(_HttpsOnly)", text, "a redirect may not leave https")
         # request headers are limited to a fixed user-agent and (for resume) a Range header
         headers = set(re.findall(r'headers\[?\s*[\"\']?(?:\[)?"(\w[\w-]*)"', text)) | set(re.findall(r'"(User-Agent|Range)"', text))
         self.assertTrue(headers <= {"User-Agent", "Range"}, headers)
@@ -219,8 +221,10 @@ class TestSourceAudit(unittest.TestCase):
         self.assertEqual(set(re.findall(r'"([a-z]+)"', tools.group(1))), {"lsof", "ss", "netstat"},
                          "the socket tools (OS names are capitalised)")
         self.assertEqual(re.findall(r"which\((\w+)\)", text), ["name"], "which() only for those tools")
-        self.assertEqual(re.findall(r"\bopen\(([^)]*)\)", text), ['self.log_file, "ab+"'],
-                         "append only: it reads the log's end to find the tip of the chain")
+        self.assertEqual(re.findall(r"\bopen\(([^)]*)\)", text), ["self.log_file, flags, 0o600"],
+                         "append only, owner only: it reads the log's end to find the tip of the chain")
+        self.assertIn("flags = os.O_RDWR | os.O_CREAT | os.O_APPEND |", text)
+        self.assertIn('os.fdopen(os.open(self.log_file, flags, 0o600), "ab+")', text)
         self.assertNotRegex(text, r"(write_text|write_bytes|os\.replace)")
         self.assertEqual(re.findall(r"HTTPConnection\(([^,]*)", text), ['"127.0.0.1"'])
         self.assertEqual(set(re.findall(r'_Server\(\("([^"]+)"', text)), {"127.0.0.1"}, "the proxy listens on localhost only")

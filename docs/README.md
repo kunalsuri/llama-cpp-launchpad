@@ -33,6 +33,8 @@ make them again.
 
 ## For contributors
 
+- Security audit, 2026-12-06: findings, fixes and open items in
+  [security-audit-2026-12-06T141707Z.md](security-audit-2026-12-06T141707Z.md).
 - The rules for code in this project are in [AGENTS.md](../AGENTS.md) (referenced by [CLAUDE.md](../CLAUDE.md)) and the test workflow in
   [tests/README.md](../tests/README.md).
 

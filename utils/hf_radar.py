@@ -88,11 +88,15 @@ def history_dir() -> Path:
     return p
 
 
+MAX_REPLY = 64 * 1048576   # bytes; a larger reply is refused, not read into memory whole
+
+
 def http_json(url: str, timeout: int = 25):
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return json.loads(resp.read().decode("utf-8"))
+            data = resp.read(MAX_REPLY + 1)
+            return None if len(data) > MAX_REPLY else json.loads(data.decode("utf-8"))
     except Exception:
         return None
 

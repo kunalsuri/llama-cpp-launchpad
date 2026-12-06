@@ -516,13 +516,25 @@ class TestDownload(Base):
             self.assertIsNone(ms.download("o/r", "m.gguf", 10))
         self.assertIn("Download failed", buf.getvalue())
 
-    def test_path_traversal_stays_in_models_dir(self):
-        def fake(url, part, size):
-            part.write_bytes(b"x" * size)
-        with mock.patch.object(ms, "fetch_file", fake), contextlib.redirect_stderr(io.StringIO()):
-            path = ms.download("o/r", "../../evil.gguf", 10)
-        self.assertEqual(path.parent, self.tmp / "models")
+    def test_names_that_are_not_plain_hugging_face_names_are_refused(self):
+        """Security: repo and file names come from Hugging Face (later, maybe from MCP tools). Path tricks and shell
+        characters are refused before anything is written or fetched."""
+        called = []
+        bad = (("o/r", "../../evil.gguf"), ('o/r"; rm -rf ~; "', "m.gguf"), ("o/r", "m$(id).gguf"),
+               ("a\\..\\..\\x", "m.gguf"), ("o/r", "C:/x.gguf"), ("o", "m.gguf"), ("o/r", "/abs.gguf"), ("o/..", "m.gguf"))
+        for repo, file in bad:
+            with mock.patch.object(ms, "fetch_file", lambda *a: called.append(a)), contextlib.redirect_stderr(io.StringIO()):
+                self.assertIsNone(ms.download(repo, file, 10), (repo, file))
+            self.assertFalse(ms.hf_name_ok(repo, file), (repo, file))
+        self.assertEqual(called, [])
         self.assertFalse((self.tmp / "evil.gguf").exists())
+        for repo, file in (("org/repo-GGUF", "m-Q4_K_M.gguf"), ("unsloth/Qwen3.5-9B-GGUF", "Q4_K_M/x-00001-of-00002.gguf")):
+            self.assertTrue(ms.hf_name_ok(repo, file), (repo, file))
+
+    def test_downloads_follow_redirects_only_over_https(self):
+        self.assertTrue(ms.redirect_ok("https://cas-bridge.xethub.hf.co/x"))
+        for bad in ("http://cdn-lfs.hf.co/x", "ftp://example.org/y", "file:///etc/passwd"):
+            self.assertFalse(ms.redirect_ok(bad), bad)
 
 
 class TestChecksum(Base):

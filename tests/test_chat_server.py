@@ -77,7 +77,7 @@ class Base(unittest.TestCase):
             self.ran.append(list(args))
             return (run_output or {}).get(Path(args[0]).name, "")
         return chat_server.ChatServer(find_server=lambda: list(server), environ=self.env, system=self.system,
-                                      which=lambda name: "", run=run)
+                                      which=lambda name: "", run=run, help=lambda argv: HELP)
 
     def wait(self, *states, timeout=30):
         end = time.monotonic() + timeout
@@ -111,7 +111,8 @@ class TestUnsafeExtraArgs(Base):
     by itself (no SHA-256 check, no record), are refused with the reason, never dropped silently."""
 
     def test_safe_extra_args_are_accepted(self):
-        for extra in ("", "-t 8 -c 8192", "--host 127.0.0.1", "--host=localhost", "--host ::1", "--api-key abc"):
+        for extra in ("", "-t 8 -c 8192", "--host 127.0.0.1", "--host=localhost", "--host ::1", "-ngl 99 --flash-attn on",
+                      "--temp -1 --seed -1"):
             with self.subTest(extra=extra):
                 self.assertEqual(chat_server.unsafe_extra(extra.split(), {}), "")
 
@@ -411,6 +412,175 @@ class TestRouterMode(Base):
             s = self.wait("running")
         self.assertEqual(s["model_path"], "")
         self.assertNotIn(" -m ", s["cmd"])
+
+
+class TestAllowlistedExtraArgs(Base):
+    """EXTRA_ARGS is an allowlist: only flags known to be safe pass. Anything else is refused with its name and the
+    override (LP_ALLOW_ANY_ARGS=1), which never lifts the download refusal or the --host rule."""
+
+    def test_the_usual_tuning_flags_pass_in_every_spelling(self):
+        for extra in ("-t 8 -tb 4 -c 8192 -b 512 -ub 256", "--threads=8 --ctx-size=4096", "--ctx_size 4096",
+                      "-ngl 99 -fa on -lm mmap+mlock", "--temp 0.7 --top-k 40 --top-p 0.9 --min-p 0.05 --seed -1",
+                      "--jinja --chat-template-file t.jinja --reasoning-budget 0", "-np 4 --cache-type-k q8_0",
+                      "--rope-scale 2 --rope-freq-base 1e6", "-ctk q8_0 -ctv q8_0 --no-warmup", "-sm layer -ts 3,1"):
+            with self.subTest(extra=extra):
+                self.assertEqual(chat_server.unsafe_extra(extra.split(), {}), "")
+
+    def test_flags_that_fetch_serve_open_or_load_other_things_are_refused_naming_the_flag_and_the_override(self):
+        for flag in ("-m", "--model", "--port", "--path", "--api-prefix", "--api-key", "--api-key-file",
+                     "--ssl-key-file", "--ssl-cert-file", "--cors-origins", "--rpc", "--tools", "--mcp-servers-json",
+                     "--mcp-servers-config", "--ui-mcp-proxy", "--models-dir", "--models-preset", "--media-path",
+                     "--slot-save-path", "--log-file", "--props", "--connect", "--ui-config", "--made-up-flag",
+                     "--allow-unauthenticated-tools", "--video-ffmpeg-dir", "-ag"):
+            for spelled in ([flag, "x"], [flag + "=x"]):
+                with self.subTest(arg=spelled):
+                    why = chat_server.unsafe_extra(spelled, {})
+                    self.assertIn(flag, why)
+                    self.assertIn("LP_ALLOW_ANY_ARGS=1", why)
+
+    def test_the_override_turns_the_allowlist_off_but_not_the_download_or_host_rules(self):
+        any_args = {"LP_ALLOW_ANY_ARGS": "1"}
+        self.assertEqual(chat_server.unsafe_extra(["--path", "/x", "--api-key", "k"], any_args), "")
+        for flag in ("-hf", "--model-url", "-mmu", "--mmproj-url", "--fim-qwen-7b-default", "--gpt-oss-20b-default"):
+            with self.subTest(flag=flag):
+                self.assertIn("download", chat_server.unsafe_extra([flag, "x"], {**any_args, "LP_ALLOW_LAN": "1"}))
+        self.assertIn("LP_ALLOW_LAN=1", chat_server.unsafe_extra(["--host", "0.0.0.0"], any_args))
+        self.assertNotEqual(chat_server.unsafe_extra(["--path", "/x"], {"LP_ALLOW_ANY_ARGS": "0"}), "")
+
+    def test_a_refusal_names_the_first_flag_that_is_not_allowed(self):
+        why = chat_server.unsafe_extra("-t 8 --path /x --tools all".split(), {})
+        self.assertIn("--path", why)
+        self.assertNotIn("--tools", why)
+
+    def test_every_allowed_flag_is_a_real_flag_of_the_b12810_help(self):
+        # --mmap / --no-mmap / --mlock are what builds before b12810 call -lm: not in the fixture, kept on purpose
+        legacy = {"--mmap", "--no-mmap", "--mlock"}
+        listed = chat_server.server_flags(B12810) | chat_server.server_flags(HELP) | legacy
+        shorts = set()
+        for line in B12810.splitlines():                 # the flag column only, as server_flags reads it
+            for part in re.split(r"\s{2,}", line.strip()) if line.startswith("-") else []:
+                if not part.startswith("-"):
+                    break
+                shorts.update(re.findall(r"(?<![\w-])-[A-Za-z][\w-]*(?=[,\s]|$)", part))
+        for flag in sorted(chat_server.ALLOWED_FLAGS):
+            with self.subTest(flag=flag):
+                if flag.startswith("--"):
+                    self.assertIn(flag, listed)
+                else:
+                    self.assertIn(flag, shorts)
+
+    def test_nothing_that_fetches_or_exposes_is_on_the_list(self):
+        for flag in ("-m", "--model", "--host", "--port", "--path", "--api-key", "-hf", "--hf-repo", "-mu", "-mmu",
+                     "--mmproj-url", "--ssl-key-file", "--rpc", "--tools", "--mcp-servers-json", "--api-prefix",
+                     "--models-dir", "--models-preset", "--cors-origins", "--media-path", "--log-file", "--props"):
+            with self.subTest(flag=flag):
+                self.assertNotIn(flag, chat_server.ALLOWED_FLAGS - {"--host"})
+
+
+class TestApiKey(Base):
+    """llama-server gets a password of its own (--api-key) so a web page that finds its port, or any local program,
+    cannot bypass the guard. The guard's address sends it upstream; the key is never shown."""
+
+    def started(self, cs=None):
+        cs = cs or self.cs
+        with unittest.mock.patch.object(chat_server.subprocess, "Popen", wraps=subprocess.Popen) as popen:
+            code, body = cs.start(self.model, "My Model")
+        self.assertEqual(code, 202, body)
+        return popen.call_args[0][0], body
+
+    def test_a_fresh_key_is_passed_when_this_llama_server_lists_api_key(self):
+        argv, body = self.started()
+        key = argv[argv.index("--api-key") + 1]
+        self.assertGreaterEqual(len(key), 32)
+        self.assertEqual(self.cs.api_key, key)
+        self.wait("running")
+        self.cs.stop()
+        self.assertEqual(self.cs.api_key, "", "no key once the server is stopped")
+        argv2, _ = self.started()
+        self.assertNotEqual(argv2[argv2.index("--api-key") + 1], key, "a new key every run")
+
+    def test_the_key_is_never_shown_not_in_the_command_the_status_or_the_log(self):
+        argv, body = self.started()
+        key = argv[argv.index("--api-key") + 1]
+        s = self.wait("running")
+        self.assertIn("--api-key HIDDEN", s["cmd"])
+        self.assertNotIn(key, repr(self.cs.status()))
+        self.assertTrue(any("HIDDEN" in line for line in s["log"]), s["log"])
+        self.assertNotIn(key, repr(self.cs.preview(self.model, check_port=False)))
+        self.assertIn("--api-key HIDDEN", self.cs.preview(self.model, check_port=False)["cmd"])
+
+    def test_a_build_without_api_key_is_never_given_it(self):
+        cs = chat_server.ChatServer(find_server=lambda: list(SERVER), environ=self.env, system=self.system,
+                                    which=lambda n: "", run=lambda a, timeout=20: "", help=lambda argv: OLD_HELP)
+        self.addCleanup(cs.stop)
+        argv, body = self.started(cs)
+        self.assertNotIn("--api-key", argv)
+        self.assertNotIn("--api-key", cs.preview(self.model, check_port=False)["cmd"])
+        self.assertEqual(cs.api_key, "")
+
+    def test_the_helpers_that_talk_to_the_server_send_the_key(self):
+        seen = []
+
+        class H(BaseHTTPRequestHandler):
+            def log_message(self, *_a):
+                pass
+
+            def do_GET(self):
+                seen.append(self.headers.get("Authorization"))
+                self.send_response(200)
+                self.send_header("Content-Length", "2")
+                self.end_headers()
+                self.wfile.write(b"{}")
+            do_POST = do_GET
+        srv = QuickServer(("127.0.0.1", 0), H)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        port = srv.server_address[1]
+        chat_server.http_get(port, "/health")
+        self.assertEqual(seen, [None], "no key known for that port: nothing is sent")
+        with unittest.mock.patch.dict(chat_server.KEYS, {port: "secret"}):
+            chat_server.http_get(port, "/health")
+            chat_server.http_post_json(port, "/v1/chat/completions", {})
+        self.assertEqual(seen[1:], ["Bearer secret", "Bearer secret"])
+
+    def test_a_user_set_api_key_in_extra_args_is_refused(self):
+        self.env["EXTRA_ARGS"] = "--api-key mine"
+        self.assertIn("--api-key", self.cs.refusal())
+
+    def test_the_launcher_owns_the_key_so_a_user_key_is_refused_even_with_any_args_on(self):
+        for extra in ("--api-key mine", "--api-key=mine", "--api_key mine", "--api-key-file /k.txt"):
+            with self.subTest(extra=extra):
+                self.env.update({"EXTRA_ARGS": extra, "LP_ALLOW_ANY_ARGS": "1"})
+                why = self.cs.refusal()
+                self.assertIn("--api-key", why)
+                self.assertIn("launcher", why)
+                code, body = self.cs.start(self.model, "My Model")
+                self.assertEqual(code, 409, body)
+                self.assertTrue(body.get("refused"), body)
+                self.assertEqual(self.cs.api_key, "")
+
+    def test_a_user_key_is_left_alone_on_a_build_that_gets_no_launcher_key(self):
+        # chat_server only: the serve scripts add no key, so unsafe_extra (shared with them) stays unchanged.
+        self.env.update({"EXTRA_ARGS": "--api-key mine", "LP_ALLOW_ANY_ARGS": "1"})
+        cs = chat_server.ChatServer(find_server=lambda: list(SERVER), environ=self.env, system=self.system,
+                                    which=lambda n: "", run=lambda a, timeout=20: "", help=lambda argv: OLD_HELP)
+        self.assertEqual(cs.refusal(), "")
+
+    def test_an_old_watcher_cannot_clear_the_key_of_a_replacement_run(self):
+        self.started()
+        old_proc = self.cs.proc
+        self.cs.stop()
+        argv, _ = self.started()
+        new_key = argv[argv.index("--api-key") + 1]
+        port = self.cs.job["port"]
+        self.assertEqual(chat_server.KEYS.get(port), new_key)
+        self.cs._drop_key(port, old_proc)          # the old watcher wakes up late, holding the old process
+        self.assertEqual(self.cs.api_key, new_key)
+        self.assertEqual(chat_server.KEYS.get(port), new_key)
+        self.cs._drop_key(port, self.cs.proc)      # the current run's own cleanup still works
+        self.assertEqual(self.cs.api_key, "")
+        self.assertNotIn(port, chat_server.KEYS)
 
 
 class TestLifecycle(Base):

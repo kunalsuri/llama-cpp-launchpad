@@ -21,6 +21,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "utils"))
 sys.path.insert(0, str(HERE))
+import guard  # noqa: E402
 import model_setup as ms  # noqa: E402
 import test_hf_discover as thd  # noqa: E402  (module import: its test classes are not collected twice)
 import test_model_setup as tms  # noqa: E402
@@ -95,8 +96,8 @@ class UiBase(tms.Base):
         conn.close()
         return r.status, r, raw
 
-    def get_json(self, path):
-        status, _, raw = self.call("GET", path)
+    def get_json(self, path, token=True):
+        status, _, raw = self.call("GET", path, headers={"X-LP-Token": self.app.token} if token else None)
         self.assertEqual(status, 200, raw)
         return json.loads(raw)
 
@@ -114,6 +115,7 @@ class TestPage(UiBase):
         self.assertIn(b"What will you use it for?", raw)
         csp = resp.getheader("Content-Security-Policy")
         self.assertIn("default-src 'none'", csp)
+        self.assertNotIn("unsafe-inline", re.search(r"script-src[^;]*", csp).group(0))
         self.assertIn("connect-src 'self'", csp)
         self.assertEqual(resp.getheader("X-Frame-Options"), "DENY")
         self.assertEqual(resp.getheader("Cache-Control"), "no-store")
@@ -239,6 +241,57 @@ class TestPageScript(unittest.TestCase):
 
 
 class TestGuards(UiBase):
+    def test_get_routes_with_side_effects_need_the_token(self):
+        """A web page can fire a GET with <img src>, so the GETs that ask the network or write caches need the token."""
+        with unittest.mock.patch("hf_radar.sync_radar") as sync, unittest.mock.patch("hf_radar.load_latest", return_value={"models": []}), \
+                unittest.mock.patch.object(self.app, "more") as more, unittest.mock.patch.object(self.app.installer, "update_info") as update:
+            for path in ("/api/radar?sync=1", "/api/more?use=chat", "/api/more?use=chat&all=1", "/api/llama"):
+                self.assertEqual(self.call("GET", path)[0], 403, path)
+                self.assertEqual(self.call("GET", path, headers={"X-LP-Token": "wrong"})[0], 403, path)
+            sync.assert_not_called()
+            more.assert_not_called()
+            update.assert_not_called()
+            more.return_value = {"models": []}
+            update.return_value = {}
+            sync.return_value = {"models": []}
+            self.assertEqual(self.call("GET", "/api/more?use=chat", headers={"X-LP-Token": self.app.token})[0], 200)
+            self.assertEqual(self.call("GET", "/api/llama", headers={"X-LP-Token": self.app.token})[0], 200)
+            self.assertEqual(self.call("GET", "/api/radar?sync=1", headers={"X-LP-Token": self.app.token})[0], 200)
+            more.assert_called_once()
+            update.assert_called_once()
+            sync.assert_called_once()
+
+    def test_read_only_gets_need_no_token(self):
+        with unittest.mock.patch("hf_radar.load_latest", return_value={"models": []}):
+            for path in ("/api/state", "/api/progress", "/api/radar", "/api/radar?gpu_only=1"):
+                self.assertEqual(self.call("GET", path)[0], 200, path)
+
+    def test_pages_get_a_fresh_script_nonce_each_time(self):
+        for path in ("/", "/guard"):
+            nonces = []
+            for _ in range(2):
+                status, resp, raw = self.call("GET", path)
+                self.assertEqual(status, 200)
+                csp = resp.getheader("Content-Security-Policy")
+                script_src = re.search(r"script-src([^;]*)", csp).group(1)
+                self.assertNotIn("unsafe-inline", script_src)
+                self.assertNotIn("unsafe-eval", script_src)
+                nonce = re.fullmatch(r"\s*'nonce-([A-Za-z0-9_-]{20,})'\s*", script_src).group(1)
+                tags = re.findall(rb"<script\b[^>]*>", raw)
+                self.assertTrue(tags, path)
+                for tag in tags:
+                    self.assertIn(f'nonce="{nonce}"'.encode(), tag, path)
+                nonces.append(nonce)
+            self.assertNotEqual(nonces[0], nonces[1], path)
+
+    def test_pages_have_no_inline_handlers_or_script_urls(self):
+        """The CSP would block them; this makes sure nobody adds one without noticing (setup and guard pages)."""
+        for page in (ui_server.PAGE, ui_server.GUARD_PAGE):
+            text = page.read_text(encoding="utf-8")
+            self.assertNotRegex(text, r"(?i)<[a-z][^>]*\son[a-z]+\s*=", page.name)
+            self.assertNotRegex(text, r"(?i)javascript:", page.name)
+            self.assertNotRegex(text, r"\beval\s*\(|new\s+Function\b|set(Timeout|Interval)\(\s*[\"'`]", page.name)
+
     def test_wrong_host_is_refused(self):
         for host in ("evil.example", f"evil.example:{self.port}", f"127.0.0.1:{self.port + 1}", "127.0.0.1"):
             self.assertEqual(self.call("GET", "/api/state", host=host)[0], 403, host)
@@ -666,6 +719,13 @@ class TestOsAwareHelp(UiBase):
             self.assertNotIn("python3", " ".join(c["cmd"] for c in cmds.values()))
             self.assertNotIn("-C -", cmds["manual"]["cmd"], "curl cannot resume the app's .part file: do not claim it")
 
+    def test_no_terminal_command_is_built_from_a_name_a_shell_would_run(self):
+        """Security: a hostile Hugging Face name like x$(cmd) must not become a command the user pastes."""
+        self.use("Linux", {"curl": "/usr/bin/curl"})
+        for repo, f in (("evil/x$(touch pwned)", "m.gguf"), ("o/r", 'm".gguf'), ("o/r", "m`id`.gguf")):
+            offer = {"repo": repo, "files": [(f, 10)], "size": 10, "name": "m"}
+            self.assertEqual(self.app.download_commands(offer), [], repo + " " + f)
+
     def test_manual_download_lands_exactly_where_the_app_looks_for_the_model(self):
         top = self.get_json("/api/recommend?use=chat")["models"][0]
         offer = self.app.offered[top["id"]]
@@ -781,7 +841,8 @@ class TestChatApi(UiBase):
         status, body = self.post("/api/chat/start", {"id": self.top["id"]})
         self.assertEqual(status, 202, body)
         s = self.wait_chat("running")
-        self.assertEqual(s["url"], f"http://127.0.0.1:{self.chat_port}/")
+        self.addCleanup(self.app.close)                 # the chat link opened the guarded address (audit item A)
+        self.assertEqual(s["url"], f"http://127.0.0.1:{self.app.guard_proxy.port}/", "llama-server has a key")
         self.assertEqual(s["model"], self.top["title"])
         self.assertEqual(self.get_json("/api/state")["chat"]["state"], "running")
         status, body = self.post("/api/chat/stop", {})
@@ -1067,6 +1128,22 @@ class TestChatApi(UiBase):
         self.app.guard_tick()               # the page server runs this every few seconds; tests call it directly
         return s
 
+    def test_with_a_server_key_only_the_guarded_address_answers_and_the_chat_link_uses_it(self):
+        """Security (audit item A): llama-server gets a per-run --api-key. Programs and the "Open the chat" link go
+        through the guarded address, which adds the key; the direct port refuses requests without it."""
+        self.start_and_guard()
+        self.assertTrue(self.app.chat.api_key, "the fake's --help lists --api-key, so a key is used")
+        port = self.app.guard_proxy.port
+        body = json.dumps({"model": "m", "messages": [{"role": "user", "content": "hi"}]}).encode()
+        for target, want in ((port, 200), (self.chat_port, 401)):
+            conn = http.client.HTTPConnection("127.0.0.1", target, timeout=10)
+            conn.request("POST", "/v1/chat/completions", body=body, headers={
+                "Content-Type": "application/json", "Authorization": "Bearer sk-local", "Host": f"127.0.0.1:{target}"})
+            self.assertEqual(conn.getresponse().status, want, target)
+            conn.close()
+        self.assertEqual(self.get_json("/api/chat")["chat"]["url"], f"http://127.0.0.1:{port}/")
+        self.assertNotIn(self.app.chat.api_key, json.dumps(self.get_json("/api/state")))
+
     def test_the_guard_watches_the_running_chat_and_closes_when_it_stops(self):
         s = self.start_and_guard()
         g = self.get_json("/api/guard")
@@ -1093,6 +1170,31 @@ class TestChatApi(UiBase):
         self.start_and_guard()
         rows = {r["id"]: r for r in self.get_json("/api/clients")["clients"]}
         self.assertIn(f"http://127.0.0.1:{self.app.guard_proxy.port}/v1", rows["opencode"]["text"])
+
+    def test_with_a_key_and_no_guarded_port_the_chat_has_no_usable_address_and_says_why(self):
+        """The direct address needs llama-server's hidden key, so it must not be offered when the guarded address
+        could not be opened: no url, a reason with the way out, and no client snippet pointing at the direct port."""
+        self.addCleanup(self.app.close)
+        self.download()
+        with unittest.mock.patch.object(guard.AuditProxy, "start", return_value=False):
+            self.assertEqual(self.post("/api/chat/start", {"id": self.top["id"]})[0], 202)
+            self.wait_chat("running")
+            c = self.get_json("/api/state")["chat"]
+            self.assertTrue(self.app.chat.api_key)
+            self.assertIsNone(c["url"])
+            self.assertIn("start the chat again", c["guard_error"])
+            self.assertIn("Stop other programs", c["guard_error"])
+            self.assertIsNone(self.get_json("/api/chat")["chat"]["url"])
+            d = self.get_json("/api/clients")
+            self.assertNotIn("clients", d)
+            self.assertIn("start the chat again", d["error"])
+        self.post("/api/chat/stop", {})                      # the way out: stop, then start again
+        self.app.guard_tick()
+        self.assertEqual(self.post("/api/chat/start", {"id": self.top["id"]})[0], 202)
+        self.wait_chat("running")
+        c = self.get_json("/api/state")["chat"]
+        self.assertEqual(c["url"], f"http://127.0.0.1:{self.app.guard_proxy.port}/")
+        self.assertNotIn("guard_error", c)
 
     def test_opencode_settings_asked_for_before_the_next_guard_round_still_use_the_guard(self):
         """A small model can be running before the watch thread's next round: the page asks for the settings at
@@ -1181,6 +1283,17 @@ class TestChatApi(UiBase):
         shown = self.app.chat.shown(["--mmproj", str(proj)])      # quoted for the pinned OS, as the page shows it
         self.assertIn(shown, p["cmd"])
         self.assertTrue(all(shown in x["cmd"] for x in p["presets"] if x["available"]))
+
+    def test_the_projector_lookup_needs_the_page_token_and_has_no_side_effect_without_it(self):
+        """GET /api/vision can ask Hugging Face and write the discovery cache, so a web page's <img src> must not."""
+        self.download()
+        seen = self.hub_with_projector()
+        path = "/api/vision?id=" + urllib.parse.quote(self.top["id"])
+        self.assertEqual(self.call("GET", path)[0], 403)
+        self.assertEqual(self.call("GET", path, headers={"X-LP-Token": "wrong"})[0], 403)
+        self.assertEqual(seen, [], "the Hub was not asked")
+        self.assertEqual(self.vision()["available"], {"file": "mmproj-model-f16.gguf", "size": 7})
+        self.assertEqual(len(seen), 1)
 
     def test_a_projector_this_llama_server_cannot_load_is_not_passed(self):
         self.download()
