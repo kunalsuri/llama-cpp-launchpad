@@ -166,6 +166,37 @@ def _netstat(port, which, run):
     return (f"{name} (process {pid})" if name else f"process {pid}"), f"netstat: process {pid} listens on {port}"
 
 
+# --- What llama-server may be told to do -----------------------------------------------------------------
+# It always listens on this computer only. EXTRA_ARGS are the user's own flags and come last (so they win), which
+# is why the two kinds of flag that would undo the guard rails are refused there, with the reason, never dropped:
+#   - a --host other than this computer: anyone on the same network could use the model (llama-server has no
+#     password unless --api-key is given). LP_ALLOW_LAN=1 allows it on purpose.
+#   - flags that make llama-server fetch a model by itself (-hf..., --model-url, --docker-repo): no SHA-256 check,
+#     no record on the setup page, and a network connection from the process the guard expects to stay offline.
+HOST = "127.0.0.1"
+LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
+DOWNLOAD_FLAG = re.compile(r"^(-hf[a-z]*|--hf-[a-z-]+|-mu|--model-url|-dr|--docker-repo)$")
+
+
+def unsafe_extra(extra: list, environ) -> str:
+    """-> why these extra llama-server flags are refused, or "" when they are fine."""
+    allow_lan = str(environ.get("LP_ALLOW_LAN") or "") == "1"
+    for i, arg in enumerate(extra):
+        flag, eq, value = arg.partition("=")
+        flag = "--" + flag[2:].replace("_", "-") if flag.startswith("--") else flag    # llama.cpp reads _ as -
+        if DOWNLOAD_FLAG.match(flag):
+            return (f"EXTRA_ARGS contains {flag}, which makes llama-server download a model by itself (no SHA-256 "
+                    "check, and a network connection the guard treats as an alert). Download models with the setup "
+                    "page instead, then start them from there.")
+        if flag == "--host" and not allow_lan:
+            value = value if eq else (extra[i + 1] if i + 1 < len(extra) else "")
+            if value not in LOOPBACK_HOSTS:
+                return (f"EXTRA_ARGS asks llama-server to listen on {value or '(nothing given)'}, which lets other "
+                        "computers on your network use the model, with no password. Remove --host from EXTRA_ARGS, "
+                        "or set LP_ALLOW_LAN=1 if you really want that.")
+    return ""
+
+
 def who_uses(port: int, system: str, which, run) -> tuple:
     """-> (what is using the port, or "" if nothing could tell; every place looked, hit or miss)."""
     http_desc, looked_http = http_probe(port)
@@ -387,9 +418,16 @@ class ChatServer:
         """settings (from settings_args) go before EXTRA_ARGS: for a flag given twice the last wins, so flags the
         user set in the environment keep winning, as in the serve scripts."""
         port = self.port(port)
-        extra = str(self.environ.get("EXTRA_ARGS") or "").split()
         model_args = ["-m", str(model)] if model is not None else []          # None: router mode (router.py)
-        return (list(self.find_server()) + model_args + ["--port", str(port)] + list(settings or []) + extra, port)
+        return (list(self.find_server()) + model_args + ["--host", HOST, "--port", str(port)] + list(settings or [])
+                + self.extra(), port)
+
+    def extra(self) -> list:
+        return str(self.environ.get("EXTRA_ARGS") or "").split()
+
+    def refusal(self) -> str:
+        """Why EXTRA_ARGS may not be used (unsafe_extra), or ""."""
+        return unsafe_extra(self.extra(), self.environ)
 
     def shown(self, argv: list) -> str:
         return subprocess.list2cmdline(argv) if self.system == "Windows" else shlex.join(argv)
@@ -400,6 +438,8 @@ class ChatServer:
         if not self.find_server():
             return {"missing": NOT_FOUND, "port": port}
         out = {"cmd": self.shown(argv), "port": port, "busy": None}
+        if self.refusal():
+            out["refused"] = self.refusal()
         if check_port and port_in_use(port):
             out["busy"] = self.busy(port)
         return out
@@ -438,6 +478,8 @@ class ChatServer:
             return code, body
         if not self.find_server():
             return release(409, {"error": NOT_FOUND, "missing": True})
+        if self.refusal():
+            return release(409, {"error": self.refusal(), "refused": True})
         argv, port = self.command(model, port, settings)
         if port_in_use(port):
             busy = self.busy(port)

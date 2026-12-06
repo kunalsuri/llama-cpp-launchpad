@@ -44,6 +44,9 @@ reason, and CI runs on all three OSes. `test_source_audit.py` guards what the co
   the real one where it matters (`append(null)` shows "null"). Skipped, with a reason, if Node is not installed.
 - `subpages_harness.js`: runs the `ui/tasks/` and `ui/translation/` scripts under Node with a fake DOM, fetch, and
   `localStorage`, so subpage logic is also verified locally without Playwright.
+- `guard_harness.js`: runs the Guard page's script (`ui/guard/index.html`) under Node with a fake DOM, fetch and timers:
+  idle, clean, alerts (model text shown as text, never markup), the event filter, a check that could not run, the setup
+  page gone, and Check now with the page token.
 - `browser_check.js` (driven by `test_browser.py`): the real page and real server in Chromium via Playwright, at
   360 / 768 / 1280 px in light and dark. Fails on sideways scrolling, script errors, "null"/"undefined" on screen,
   buttons without a name, tap targets under 32 px on phones; walks choose -> download -> copy, and browser history.

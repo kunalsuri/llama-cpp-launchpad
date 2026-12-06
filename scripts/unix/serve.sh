@@ -29,6 +29,32 @@ fi
 
 trap 'printf "\e[?25h"' EXIT   # always restore the cursor
 
+# --- Guard rails on EXTRA_ARGS (same rules as utils/chat_server.py unsafe_extra) --------------------------------
+# llama-server always listens on this computer only (--host 127.0.0.1 below). EXTRA_ARGS come last and would win,
+# so a network --host (unless LP_ALLOW_LAN=1) and flags that make llama-server download a model by itself are refused.
+refuse_extra() { echo "${RED}$1${R}" >&2; exit 2; }
+set -f                       # split EXTRA_ARGS on whitespace without expanding * or ?
+extra_list=($EXTRA_ARGS)
+set +f
+i=0
+while [ $i -lt ${#extra_list[@]} ]; do
+  a="${extra_list[$i]}"; flag="${a%%=*}"
+  case "$flag" in --*) flag="${flag//_/-}" ;; esac   # llama.cpp reads _ as - in long option names
+  case "$flag" in
+    -hf*|--hf-*|-mu|--model-url|-dr|--docker-repo)
+      refuse_extra "EXTRA_ARGS contains $flag, which makes llama-server download a model by itself (no SHA-256 check). Download models with the setup page instead." ;;
+    --host)
+      if [ "${LP_ALLOW_LAN:-}" != "1" ]; then
+        if [ "$a" != "$flag" ]; then value="${a#*=}"; else value="${extra_list[$((i + 1))]:-}"; fi
+        case "$value" in
+          127.0.0.1|localhost|::1) ;;
+          *) refuse_extra "EXTRA_ARGS asks llama-server to listen on ${value:-(nothing given)}, which lets other computers on your network use the model, with no password. Remove --host from EXTRA_ARGS, or set LP_ALLOW_LAN=1 if you really want that." ;;
+        esac
+      fi ;;
+  esac
+  i=$((i + 1))
+done
+
 # --- Locate llama-server -----------------------------------------------------
 find_llama_server() {
   if [ -n "$LLAMA_SERVER" ]; then echo "$LLAMA_SERVER"; return; fi
@@ -244,5 +270,4 @@ if [ -n "$PY" ]; then
   [ ${#profile_args[@]} -gt 0 ] && echo "  ${D}Settings saved on the setup page:${R} ${profile_args[*]}"
 fi
 
-# shellcheck disable=SC2086
-exec "$LLAMA_SERVER" -m "$MODELS_DIR/$name" --port "$PORT" ${ui_args[@]+"${ui_args[@]}"} ${mmproj_args[@]+"${mmproj_args[@]}"} ${profile_args[@]+"${profile_args[@]}"} $EXTRA_ARGS
+exec "$LLAMA_SERVER" -m "$MODELS_DIR/$name" --host 127.0.0.1 --port "$PORT" ${ui_args[@]+"${ui_args[@]}"} ${mmproj_args[@]+"${mmproj_args[@]}"} ${profile_args[@]+"${profile_args[@]}"} ${extra_list[@]+"${extra_list[@]}"}
