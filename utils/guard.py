@@ -558,8 +558,6 @@ class Guard:
         act = {"time": time.time(), "path": path, "model": model, "chars": len(text), "truncated": truncated,
                "tools": [{"name": c["name"], "args": c["args"][:500]} for c in calls], "findings": findings,
                "blocked": bool(blocked)}
-        with self.lock:
-            self.activity.append(act)
         if truncated:
             self.record("warn", "agent", f"A reply on {path} was longer than the guard keeps ({MAX_SCAN * 4:,} bytes): "
                         "it reached the program whole, but only the first part was checked.", model=model)
@@ -569,6 +567,8 @@ class Guard:
                 self.record(f["severity"], "agent", f"{f['what']}, in {where}.", finding=f, model=model)
         for f in blocked or ():
             self.record(BLOCK_AT, "blocked", blocked_text(f), finding=f, model=model)
+        with self.lock:                     # last: an activity entry means its events are already recorded
+            self.activity.append(act)
         return act
 
     def status(self) -> dict:

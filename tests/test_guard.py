@@ -756,6 +756,21 @@ class TestBlockMode(GuardBase):
         self.assertIn("pipe-to-shell", text)
         self.assertIn("bash", text)
 
+    def test_an_activity_entry_appears_only_after_its_events(self):
+        """Regression (CI, macOS, 1 run in 3): review() listed the exchange before recording its "blocked" event, so
+        a reader that waits for the activity entry (the page, events() above) could read the events too early."""
+        seen = []
+        real = self.g.record
+
+        def spy(severity, kind, text, **detail):
+            seen.append((kind, len(self.g.status()["activity"])))
+            return real(severity, kind, text, **detail)
+        self.g.record = spy
+        self.g.review("/v1/chat/completions", b"{}", b"{}", False,
+                      blocked=[{"id": "pipe-to-shell", "what": "Pipes a download into a shell", "tool": "bash"}])
+        self.assertEqual(seen, [("blocked", 0)], "the event was recorded after the activity entry appeared")
+        self.assertEqual(len(self.g.status()["activity"]), 1)
+
     def test_a_dangerous_tool_call_is_not_passed_on(self):
         status, ctype, body = self.ask(x_command=self.DANGER)
         self.assertEqual((status, ctype), (200, "application/json"))
