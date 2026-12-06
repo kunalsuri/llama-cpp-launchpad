@@ -28,12 +28,15 @@ class TestSnippets(unittest.TestCase):
         r = by_id(clients.snippets(8080, ["Qwen3-4B-Q4_K_M"], "Linux", lambda n: ""))["openai"]
         self.assertIn("http://127.0.0.1:8080/v1", r["text"])
         self.assertIn("Qwen3-4B-Q4_K_M", r["text"])
-        self.assertIn("any text", r["text"])
+        self.assertNotIn("not checked", r["text"], "llama-server has a key of its own now")
+        self.assertIn("key of its own", r["text"])
+        self.assertIn("guarded address", r["text"], "without the guard it says what to do about the key")
 
     def test_open_webui_with_the_docker_address_too(self):
         r = by_id(clients.snippets(9000, ["m"], "Linux", lambda n: ""))["open-webui"]
         self.assertIn("http://127.0.0.1:9000/v1", r["text"])
-        self.assertIn("http://host.docker.internal:9000/v1", r["text"])
+        self.assertIn("http://host.docker.internal:9000/v1", r["note"])
+        self.assertIn("needs llama-server's own key", r["note"])
 
     def test_continue_config_as_its_docs_give_it(self):
         r = by_id(clients.snippets(8080, ["m-Q4"], "Linux", lambda n: ""))["continue"]
@@ -113,6 +116,29 @@ class TestOpenCode(unittest.TestCase):
         r = by_id(clients.snippets(8080, ["m"], "Linux", lambda n: "", guarded=8081))["openai"]
         self.assertIn("http://127.0.0.1:8081/v1", r["text"])
         self.assertIn("checked by the guard", r["text"])
+
+    def test_with_the_guard_running_every_program_gets_the_guarded_address_and_the_placeholder_key(self):
+        """llama-server's own port needs a key made for each run, which nobody is shown: the guarded address (where
+        the guard adds it) is the one that works, with any key, e.g. sk-local."""
+        rows = by_id(clients.snippets(8080, ["m"], "Linux", lambda n: "/usr/bin/aider" if n == "aider" else "",
+                                      guarded=8081))
+        openai = rows["openai"]["text"]
+        self.assertTrue(openai.startswith("Address (base URL): http://127.0.0.1:8081/v1"), openai)
+        self.assertIn("sk-local", openai)
+        self.assertIn("http://127.0.0.1:8080", openai, "the direct address is named, as the one that needs the key")
+        self.assertIn("needs", openai)
+        self.assertNotIn("not checked", openai)
+        self.assertIn("http://127.0.0.1:8081/v1", rows["open-webui"]["text"])
+        self.assertIn("apiBase: http://127.0.0.1:8081\n", rows["continue"]["text"])
+        self.assertIn("OPENAI_API_BASE=http://127.0.0.1:8081/v1", rows["aider"]["text"])
+        for row in ("open-webui", "continue", "aider"):
+            self.assertNotIn("127.0.0.1:8080/v1", rows[row]["text"], row)
+
+    def test_open_webui_in_docker_is_told_it_cannot_use_the_guarded_address(self):
+        """The guard answers only requests addressed to 127.0.0.1 or localhost, so host.docker.internal is refused."""
+        r = by_id(clients.snippets(8080, ["m"], "Linux", lambda n: "", guarded=8081))["open-webui"]
+        self.assertNotIn("host.docker.internal:8081", r["text"])
+        self.assertIn("cannot reach the guarded address", r["note"])
 
 
 if __name__ == "__main__":

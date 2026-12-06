@@ -610,6 +610,8 @@ def _proxy_handler(proxy: AuditProxy):
             if not complete:
                 return self.fail(413, f"The request is larger than the guard accepts ({MAX_BODY // 1048576} MB), or unreadable.")
             headers = {k: v for k in ("Content-Type", "Accept", "Authorization") if (v := self.headers.get(k))}
+            if key := getattr(proxy, "upstream_key", ""):      # llama-server's own --api-key replaces the client's
+                headers["Authorization"] = f"Bearer {key}"
             conn = http.client.HTTPConnection("127.0.0.1", proxy.upstream, timeout=UPSTREAM_TIMEOUT)
             try:
                 conn.request(self.command, self.path, body=body if self.command == "POST" else None, headers=headers)
