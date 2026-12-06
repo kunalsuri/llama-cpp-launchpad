@@ -20,8 +20,9 @@ Each guide does one thing, from start to finish.
 | [Run a model from the terminal](guides/serve.md) | The `serve` menus, every setting, and running it from a script |
 | [Summarize, explain code, rewrite](guides/tasks.md) | The **Tasks** interface |
 | [Translate text](guides/translation.md) | The **Translation** interface |
-| [Use the model from other programs](guides/other-programs.md) | The values to paste into any OpenAI-API program, Continue and aider |
+| [Use the model from other programs](guides/other-programs.md) | The values to paste into any OpenAI-API program, Continue, aider and OpenCode |
 | [Using Open WebUI](open-webui.md) | Conversation history, documents and web search on top of your model |
+| [Watch what the local AI does](guides/security.md) | The **Guard** page: network, model file and agent checks, OpenCode with permission prompts, and how to check it yourself |
 
 ## Pictures and videos
 

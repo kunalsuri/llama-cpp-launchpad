@@ -153,6 +153,30 @@ class TestPage(UiBase):
         for v in views:
             self.assertTrue(re.search(rf'<h1 id="{v}-title"[^>]*\btabindex="-1"', text), f"v-{v} has no focusable <h1 id={v}-title>")
 
+    def test_guard_page_is_served_with_the_same_strict_policy(self):
+        status, resp, raw = self.call("GET", "/guard")
+        self.assertEqual(status, 200)
+        self.assertIn(b"<title>Guard", raw)
+        self.assertIn("default-src 'none'", resp.getheader("Content-Security-Policy"))
+        self.assertEqual(resp.getheader("X-Frame-Options"), "DENY")
+
+    def test_guard_page_loads_nothing_from_elsewhere_and_inserts_text_only_as_text(self):
+        text = ui_server.GUARD_PAGE.read_text(encoding="utf-8")
+        self.assertNotRegex(text, r'(src|href)\s*=\s*"https?://')
+        self.assertNotRegex(text, r"@import|url\(\s*[\"']?https?:")
+        self.assertNotIn("innerHTML", text, "what a model wrote is shown as text, never as HTML")
+        self.assertEqual(re.findall(r"fetch\(([^,)]*)", text), ["path"])
+
+    def test_the_setup_page_links_to_the_guard(self):
+        self.assertIn('href="/guard"', ui_server.PAGE.read_text(encoding="utf-8"))
+
+    def test_guard_status_answers_before_any_chat_runs(self):
+        g = self.get_json("/api/guard")
+        self.assertIsNone(g["proxy"])
+        self.assertEqual(g["verify"], [])
+        self.assertEqual(g["chat"]["state"], "idle")
+        self.assertGreaterEqual(len(g["guard"]["rules"]), 8)
+
     def test_unknown_paths_are_404_and_there_is_no_file_serving(self):
         for path in ("/etc/passwd", "/../README.md", "/utils/model_setup.py", "/ui/setup/index.html"):
             self.assertEqual(self.call("GET", path)[0], 404, path)
@@ -184,6 +208,24 @@ class TestPageScript(unittest.TestCase):
             script = text[text.index("<script>") + 8:text.index("</script>")]
             done = subprocess.run(["node", "--check", "-"], input=script, capture_output=True, text=True, encoding="utf-8", timeout=30)
             self.assertEqual(done.returncode, 0, f"{folder}: {done.stderr}")
+
+    def test_guard_page_script_is_valid_javascript(self):
+        text = ui_server.GUARD_PAGE.read_text(encoding="utf-8")
+        script = text[text.index("<script>") + 8:text.index("</script>")]
+        done = subprocess.run(["node", "--check", "-"], input=script, capture_output=True, text=True, encoding="utf-8", timeout=30)
+        self.assertEqual(done.returncode, 0, done.stderr)
+
+    def test_guard_page_scenarios(self):
+        """The Guard page's real script (tests/guard_harness.js): idle, clean, alerts shown as text never markup,
+        the event filter, a check that could not run, the setup page gone, Check now with the token."""
+        done = subprocess.run(["node", str(HERE / "guard_harness.js"), str(ui_server.GUARD_PAGE)],
+                              capture_output=True, text=True, encoding="utf-8", timeout=120)
+        results = [json.loads(line) for line in done.stdout.splitlines() if line.startswith("{")]
+        self.assertGreaterEqual(len(results), 8, done.stdout + done.stderr)
+        for r in results:
+            with self.subTest(r["name"]):
+                self.assertTrue(r["ok"], r["detail"])
+        self.assertEqual(done.returncode, 0, done.stderr)
 
     def test_tasks_and_translation_scenarios(self):
         done = subprocess.run(["node", str(HERE / "subpages_harness.js"), str(HERE.parent / "ui")],
@@ -1015,6 +1057,56 @@ class TestChatApi(UiBase):
         self.assertIn(f"http://127.0.0.1:{self.chat_port}/v1", rows["openai"]["text"])
         self.assertIn(self.model_path().stem, rows["openai"]["text"])
         self.assertEqual(rows["aider"]["kind"], "missing", "the fake computer has no aider")
+
+    # --- the guard (guard.py): watching the running llama-server ---
+    def start_and_guard(self):
+        self.download()
+        self.assertEqual(self.post("/api/chat/start", {"id": self.top["id"]})[0], 202)
+        s = self.wait_chat("running")
+        self.app.guard_tick()               # the page server runs this every few seconds; tests call it directly
+        return s
+
+    def test_the_guard_watches_the_running_chat_and_closes_when_it_stops(self):
+        s = self.start_and_guard()
+        g = self.get_json("/api/guard")
+        self.assertEqual(g["chat"]["pid"], s["pid"])
+        port = g["proxy"]["port"]
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+        conn.request("GET", "/health")
+        self.assertEqual(conn.getresponse().status, 200, "the guarded address reaches llama-server")
+        conn.close()
+        self.assertIn("lsof: not found", " ".join(g["guard"]["network"]["looked"]),
+                      "the fake computer has no lsof: said, not taken for 'no connections' (rule 5)")
+        self.assertIn("could not be read", g["guard"]["model"]["error"], "the test's model file is not a real GGUF")
+        self.assertEqual(g["verify"][0]["cmd"], f'ss -tunap | grep "pid={s["pid"]},"')
+        self.assertTrue(g["log_check"]["ok"])
+        self.assertTrue(any("cannot see inside the model" in f["text"] for f in g["facts"]))
+        self.post("/api/chat/stop", {})
+        self.app.guard_tick()
+        g = self.get_json("/api/guard")
+        self.assertIsNone(g["proxy"])
+        self.assertIn("stopped", g["guard"]["events"][-1]["text"])
+
+    def test_opencode_is_pointed_at_the_guard_while_it_runs(self):
+        self.start_and_guard()
+        rows = {r["id"]: r for r in self.get_json("/api/clients")["clients"]}
+        self.assertIn(f"http://127.0.0.1:{self.app.guard_proxy.port}/v1", rows["opencode"]["text"])
+
+    def test_check_now_needs_the_page_token(self):
+        self.start_and_guard()
+        self.assertEqual(self.post("/api/guard/check", {}, token=False)[0], 403)
+        status, body = self.post("/api/guard/check", {})
+        self.assertEqual(status, 200)
+        self.assertIn("network", body["guard"])
+
+    def test_unsafe_extra_args_are_explained_before_anything_starts(self):
+        self.download()
+        with unittest.mock.patch.dict("os.environ", {"EXTRA_ARGS": "--host 0.0.0.0"}):
+            p = self.chat("/api/chat?id=" + urllib.parse.quote(self.top["id"]))["preview"]
+            self.assertIn("LP_ALLOW_LAN=1", p["refused"])
+            status, body = self.post("/api/chat/start", {"id": self.top["id"]})
+        self.assertEqual(status, 409)
+        self.assertIn("other computers", body["error"])
 
     # --- image support: the model's vision projector (mmproj) ---
     def hub_with_projector(self, projector=("mmproj-model-f16.gguf", 7)):

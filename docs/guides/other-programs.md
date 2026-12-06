@@ -67,8 +67,18 @@ $env:OPENAI_API_BASE="http://127.0.0.1:PORT/v1"; $env:OPENAI_API_KEY="sk-local";
 aider may warn that it does not know this model; that is expected. The setup page shows this command only when it
 finds `aider` on your PATH, and says so when it does not.
 
+## OpenCode (coding agent)
+
+OpenCode reads files, edits code and runs commands on what the model says, so its settings go through the guard. Copy
+**OpenCode (coding agent): opencode.json** and save it as `opencode.json` in your project's folder. While the guard runs,
+its address is the guarded one (the chat's port + 1), and OpenCode asks before every edit, command or web fetch. The
+settings and why each is set are in [Watch what the local AI does](security.md#use-opencode-through-the-guard).
+
+Any other OpenAI-API program can use the guarded address too: the first box shows it as **Guarded address**.
+
 ## Good to know
 
-- `llama-server` listens on this computer only, unless you start it with `--host`. Other computers cannot reach it.
+- `llama-server` listens on this computer only: the launchpad always starts it with `--host 127.0.0.1`, and refuses a
+  network `--host` in `EXTRA_ARGS` unless `LP_ALLOW_LAN=1` is set. Other computers cannot reach it.
 - Speed is this computer's: the setup page's speed test tells you what to expect. Several programs using the same
   server at once share it.

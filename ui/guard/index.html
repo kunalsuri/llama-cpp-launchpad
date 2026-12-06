@@ -1,0 +1,349 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Guard · llama-cpp-launchpad</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%236366f1' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z'/%3E%3C/svg%3E">
+<style>
+  /* Same design tokens as ui/setup/index.html: system fonts, inline SVG, light by default, dark from the system. */
+  :root {
+    color-scheme: light;
+    --font: system-ui, -apple-system, "Segoe UI", Roboto, Ubuntu, Cantarell, "Noto Sans", "Helvetica Neue", Arial, sans-serif;
+    --mono: ui-monospace, "SF Mono", "Cascadia Mono", "Segoe UI Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace;
+    --r-lg: 16px; --r: 12px; --r-sm: 8px; --r-full: 999px;
+    --bg: #f7f8fb; --surface: #ffffff; --surface-2: #f1f3f8; --border: #dfe3ec; --border-strong: #c3c9d6;
+    --text: #12151c; --text-2: #4a5263; --text-3: #6b7385;
+    --accent: #4f46e5; --accent-soft: #eef0ff; --accent-text: #3730a3; --on-accent: #ffffff;
+    --good: #15803d; --good-soft: #e9f8ef; --warn: #a16207; --warn-soft: #fdf6e3; --bad: #b91c1c; --bad-soft: #fdeeee;
+    --shadow-1: 0 1px 2px rgb(16 24 40 / .06);
+    --ring: 0 0 0 3px color-mix(in srgb, var(--accent) 35%, transparent);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      color-scheme: dark;
+      --bg: #0d1017; --surface: #151922; --surface-2: #1b202b; --border: #2a3140; --border-strong: #3b4456;
+      --text: #eef1f6; --text-2: #b5bdcc; --text-3: #8b94a7;
+      --accent: #818cf8; --accent-soft: #1f2340; --accent-text: #c7d2fe; --on-accent: #0d1017;
+      --good: #4ade80; --good-soft: #10261a; --warn: #fbbf24; --warn-soft: #2a2110; --bad: #f87171; --bad-soft: #2c1414;
+      --shadow-1: 0 1px 2px rgb(0 0 0 / .4);
+    }
+  }
+  * { box-sizing: border-box; }
+  html { scrollbar-gutter: stable; -webkit-text-size-adjust: 100%; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.55 var(--font); -webkit-font-smoothing: antialiased; }
+  button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
+  button:disabled { cursor: default; opacity: .6; }
+  h1, h2 { margin: 0; line-height: 1.25; letter-spacing: -.015em; }
+  :focus-visible { outline: none; box-shadow: var(--ring); border-radius: var(--r-sm); }
+  svg { width: 1.1em; height: 1.1em; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+  code, pre { font-family: var(--mono); font-size: .9em; }
+  pre { margin: 6px 0 0; padding: 8px 10px; background: var(--surface-2); border-radius: var(--r-sm); white-space: pre-wrap; word-break: break-word; max-height: 220px; overflow: auto; }
+  [hidden] { display: none !important; }
+
+  header { position: sticky; top: 0; z-index: 20; display: flex; align-items: center; gap: 12px 20px; flex-wrap: wrap;
+    padding: 10px max(16px, calc((100vw - 1040px) / 2)); background: color-mix(in srgb, var(--surface) 88%, transparent);
+    backdrop-filter: saturate(1.4) blur(12px); -webkit-backdrop-filter: saturate(1.4) blur(12px); border-bottom: 1px solid var(--border); }
+  .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 15px; white-space: nowrap; margin-right: auto; }
+  .brand-mark { width: 30px; height: 30px; border-radius: 9px; display: grid; place-items: center; color: var(--on-accent);
+    background: linear-gradient(135deg, var(--accent), color-mix(in srgb, var(--accent) 55%, #22d3ee)); }
+  .brand-mark svg { width: 17px; height: 17px; }
+  nav { display: flex; gap: 2px; }
+  .nav { display: inline-flex; align-items: center; gap: 7px; min-height: 36px; padding: 8px 12px; border-radius: var(--r-full); color: var(--text-2);
+    font-size: 14px; font-weight: 550; text-decoration: none; white-space: nowrap; }
+  .nav:hover { background: var(--surface-2); color: var(--text); }
+  .nav[aria-current="page"] { background: var(--accent-soft); color: var(--accent-text); }
+
+  main { max-width: 1040px; margin: 0 auto; padding: 28px 16px 96px; display: grid; gap: 18px; }
+  .card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-lg); padding: 18px 20px; box-shadow: var(--shadow-1); min-width: 0; }
+  .card h2 { font-size: 17px; font-weight: 700; display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
+  .grid2 { display: grid; gap: 18px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)); }
+  .muted { color: var(--text-3); font-size: 14px; }
+  p { margin: 6px 0; }
+
+  .status { display: flex; gap: 16px; align-items: flex-start; flex-wrap: wrap; border-width: 2px; }
+  .status .icon { width: 44px; height: 44px; border-radius: 12px; display: grid; place-items: center; flex: none; }
+  .status .icon svg { width: 24px; height: 24px; }
+  .status .body { flex: 1 1 280px; min-width: 0; }
+  .status h1 { font-size: clamp(22px, 4vw, 28px); font-weight: 800; }
+  .status.good { border-color: var(--good); } .status.good .icon { background: var(--good-soft); color: var(--good); }
+  .status.warn { border-color: var(--warn); } .status.warn .icon { background: var(--warn-soft); color: var(--warn); }
+  .status.bad { border-color: var(--bad); }   .status.bad .icon { background: var(--bad-soft); color: var(--bad); }
+  .status.idle .icon { background: var(--surface-2); color: var(--text-3); }
+  .actions { display: flex; gap: 8px; flex-wrap: wrap; }
+  .btn { display: inline-flex; align-items: center; gap: 6px; min-height: 36px; padding: 6px 14px; border-radius: var(--r-full);
+    border: 1px solid var(--border-strong); font-size: 14px; font-weight: 600; background: var(--surface); }
+  .btn:hover { background: var(--surface-2); }
+  .btn.danger { color: var(--bad); border-color: var(--bad); }
+  .btn.small { min-height: 32px; padding: 4px 10px; font-size: 13px; }
+  .seg { display: inline-flex; gap: 4px; flex-wrap: wrap; margin-bottom: 8px; }
+  .seg .btn[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent-text); border-color: var(--accent); }
+
+  .badge { display: inline-block; padding: 1px 8px; border-radius: var(--r-full); font-size: 12px; font-weight: 700; white-space: nowrap; }
+  .badge.alert { background: var(--bad-soft); color: var(--bad); }
+  .badge.warn { background: var(--warn-soft); color: var(--warn); }
+  .badge.info, .badge.ok { background: var(--good-soft); color: var(--good); }
+  .list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+  .list > li { padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--r); min-width: 0; }
+  .list > li.alert { border-color: var(--bad); } .list > li.warn { border-color: var(--warn); }
+  .row { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+  .row .grow { flex: 1 1 200px; min-width: 0; overflow-wrap: anywhere; }
+  .table { width: 100%; border-collapse: collapse; font-size: 14px; }
+  .table th, .table td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
+  .table th { color: var(--text-3); font-weight: 600; font-size: 13px; white-space: nowrap; }
+  .table td.nw { white-space: nowrap; font-family: var(--mono); font-size: 13px; }
+  #net .list { margin-top: 10px; }
+  .scroll { overflow-x: auto; }
+  .cmd { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 6px 0; }
+  .cmd code { flex: 1 1 240px; padding: 6px 10px; background: var(--surface-2); border-radius: var(--r-sm); overflow-wrap: anywhere; }
+  details summary { cursor: pointer; font-weight: 600; font-size: 14px; color: var(--text-2); min-height: 32px; display: flex; align-items: center; }
+  ul.facts { margin: 0; padding-left: 20px; display: grid; gap: 6px; }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand"><span class="brand-mark"><svg viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg></span>llama-cpp-launchpad</div>
+  <nav aria-label="Pages">
+    <a class="nav" href="/">Setup</a>
+    <a class="nav" href="/guard" aria-current="page">Guard</a>
+  </nav>
+</header>
+
+<main id="main">
+  <section class="card status idle" id="status" aria-live="polite">
+    <span class="icon"><svg viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg></span>
+    <div class="body">
+      <h1 id="status-title" tabindex="-1">Loading…</h1>
+      <p id="status-text" class="muted">Asking the setup page what the guard has seen.</p>
+    </div>
+    <div class="actions">
+      <button class="btn" id="check-btn">Check now</button>
+      <button class="btn danger" id="stop-btn" hidden>Stop the model</button>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Network: llama-server's connections</h2>
+    <div id="net"></div>
+  </section>
+
+  <section class="card">
+    <h2>Model file: its chat template</h2>
+    <div id="model"></div>
+  </section>
+
+  <section class="card">
+    <h2>Agent activity: replies and tool calls</h2>
+    <div id="activity"></div>
+  </section>
+
+  <section class="card">
+    <h2>Alerts and events</h2>
+    <div class="seg" role="group" aria-label="Show">
+      <button class="btn small" id="ev-all" aria-pressed="true">Everything</button>
+      <button class="btn small" id="ev-alert" aria-pressed="false">Alerts</button>
+      <button class="btn small" id="ev-warn" aria-pressed="false">Warnings</button>
+    </div>
+    <div id="events"></div>
+  </section>
+
+  <div class="grid2">
+    <section class="card">
+      <h2>Check it yourself</h2>
+      <p class="muted">You do not have to trust this page. These commands use your computer's own tools to show what llama-server is connected to.</p>
+      <div id="verify"></div>
+      <div id="log"></div>
+    </section>
+    <section class="card">
+      <h2>What this app promises, and what it cannot</h2>
+      <div id="facts"></div>
+    </section>
+  </div>
+</main>
+
+<script>
+"use strict";
+// The Guard page. Polls GET /api/guard and shows it. Everything a model wrote is inserted as text (textContent),
+// never as HTML. Changing things (Check now, Stop) needs the page token from /api/state, as on the setup page.
+const $ = (id) => document.getElementById(id);
+const POLL_MS = 2000;
+const SEV = { alert: "Alert", warn: "Warning", info: "Info", ok: "OK" };
+let token = "";
+let filter = "all";
+let last = null;
+
+function h(tag, attrs, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v === null || v === undefined || v === false) continue;
+    if (k === "class") el.className = v;
+    else if (k.startsWith("on")) el[k] = v;
+    else el.setAttribute(k, String(v));
+  }
+  for (const kid of kids.flat()) {
+    if (kid === null || kid === undefined || kid === false) continue;
+    el.appendChild(typeof kid === "object" ? kid : document.createTextNode(String(kid)));
+  }
+  return el;
+}
+function fill(id, ...kids) {
+  const el = $(id);
+  el.textContent = "";
+  for (const kid of kids.flat()) if (kid) el.appendChild(typeof kid === "object" ? kid : document.createTextNode(String(kid)));
+}
+const when = (t) => (t ? new Date(t * 1000).toLocaleTimeString() : "");
+const plural = (n, word, many) => n + " " + (n === 1 ? word : many || word + "s");
+const badge = (sev) => h("span", { class: "badge " + sev }, SEV[sev] || sev);
+
+function copyBtn(text) {
+  const b = h("button", { class: "btn small", type: "button" }, "Copy");
+  b.onclick = () => {
+    const done = () => { b.textContent = "Copied"; setTimeout(() => { b.textContent = "Copy"; }, 1500); };
+    if (navigator.clipboard) navigator.clipboard.writeText(text).then(done, () => { b.textContent = "Copy failed"; });
+  };
+  return b;
+}
+
+async function api(path, body) {
+  const opts = body ? { method: "POST", headers: { "Content-Type": "application/json", "X-LP-Token": token }, body: JSON.stringify(body) } : {};
+  const r = await fetch(path, opts);
+  if (!r.ok) throw new Error("HTTP " + r.status);
+  return r.json();
+}
+
+// --- each card ---
+function renderStatus(g) {
+  const c = g.chat || {}, counts = (g.guard || {}).counts || {};
+  const running = c.state === "running" || c.state === "starting";
+  const alerts = counts.alert || 0, warns = counts.warn || 0;
+  $("status").className = "card status " + (alerts ? "bad" : warns ? "warn" : running ? "good" : "idle");
+  $("status-title").textContent = alerts ? plural(alerts, "alert") + ": read them below"
+    : warns ? plural(warns, "warning") + ", no alerts"
+    : running ? "No problems seen" : "No model is running";
+  const checked = ((g.guard || {}).network || {}).checked;
+  $("status-text").textContent = running
+    ? "Watching llama-server (process " + c.pid + ") running " + (c.model || "a model") + ". Checked every " + g.every
+      + " seconds" + (checked ? "; last check " + when(checked) : "") + "."
+    : "Start a chat on the setup page and the guard starts watching it. Earlier events stay below.";
+  $("stop-btn").hidden = !running;
+}
+
+function renderNetwork(g) {
+  const n = (g.guard || {}).network || {}, c = g.chat || {};
+  if (!(c.state === "running" || c.state === "starting") || !n.pid) return fill("net", h("p", { class: "muted" }, "Nothing to watch: no model is running."));
+  const looked = h("p", { class: "muted" }, "Looked: " + (n.looked || []).join("; "));
+  if (n.connections === null || n.connections === undefined) {
+    return fill("net", h("p", {}, badge("warn"), " Could not list llama-server's connections, so they are not being watched."), looked);
+  }
+  const rows = n.connections.map((x) => h("tr", {},
+    h("td", { class: "nw" }, x.proto), h("td", { class: "nw" }, x.local), h("td", { class: "nw" }, x.remote || "(none)"),
+    h("td", { class: "nw" }, x.state || ""), h("td", {}, badge(x.verdict === "ok" ? "ok" : x.verdict))));
+  const notes = n.connections.filter((x) => x.note).map((x) => h("li", { class: x.verdict }, x.note));
+  const bad = n.connections.filter((x) => x.verdict !== "ok").length;
+  fill("net",
+    h("p", {}, bad ? badge("alert") : badge("ok"), " ", bad ? (bad === 1 ? "1 connection reaches" : bad + " connections reach")
+      + " beyond this computer." : "Every connection stays on this computer."),
+    h("div", { class: "scroll" }, h("table", { class: "table" },
+      h("thead", {}, h("tr", {}, h("th", {}, "Kind"), h("th", {}, "This computer"), h("th", {}, "Other end"), h("th", {}, "State"), h("th", {}, "Verdict"))),
+      h("tbody", {}, rows))),
+    notes.length ? h("ul", { class: "list" }, notes) : null,
+    looked);
+}
+
+function renderModel(g) {
+  const m = (g.guard || {}).model || {};
+  if (!m.path) return fill("model", h("p", { class: "muted" }, "No model file checked yet. It is checked when a chat starts."));
+  const head = h("p", {}, h("strong", {}, m.name));
+  if (m.error) return fill("model", head, h("p", {}, badge("warn"), " " + m.error));
+  if (!m.findings.length) {
+    return fill("model", head, h("p", {}, badge("ok"), " " + (m.templates.length
+      ? "No hidden instructions, web addresses or invisible characters in " + m.templates.join(", ") + "."
+      : "This model file has no chat template, so nothing is added to your prompts.")));
+  }
+  fill("model", head, h("ul", { class: "list" }, m.findings.map((f) => h("li", { class: f.severity },
+    h("div", { class: "row" }, badge(f.severity), h("span", { class: "grow" }, f.what + " (" + f.key + ")")),
+    h("pre", {}, f.snippet || f.match)))));
+}
+
+function renderActivity(g) {
+  const list = ((g.guard || {}).activity || []).slice().reverse().slice(0, 30);
+  const addr = g.proxy
+    ? h("div", { class: "cmd" }, h("span", {}, "Guarded address:"), h("code", {}, g.proxy.url), copyBtn(g.proxy.url))
+    : h("p", { class: "muted" }, "No guarded address: no model is running.");
+  if (!list.length) {
+    return fill("activity", addr, h("p", { class: "muted" }, "Nothing has gone through the guarded address yet. The setup page's "
+      + "OpenCode settings (Use it from other programs) point OpenCode at it."));
+  }
+  fill("activity", addr, h("ul", { class: "list" }, list.map((a) => {
+    const worst = a.findings.some((f) => f.severity === "alert") ? "alert" : a.findings.some((f) => f.severity === "warn") ? "warn" : "";
+    return h("li", { class: worst },
+      h("div", { class: "row" }, h("span", { class: "muted" }, when(a.time)), h("span", { class: "grow" },
+        (a.model || "model") + ": " + plural(a.chars, "character") + " of reply" + (a.tools.length ? ", " + plural(a.tools.length, "tool call") : ""))),
+      a.tools.map((t) => h("div", {}, h("strong", {}, t.name || "(unnamed tool)"), h("pre", {}, t.args))),
+      a.findings.map((f) => h("div", { class: "row" }, badge(f.severity), h("span", { class: "grow" }, f.what + " (in a " + f.in + ")"))));
+  })));
+}
+
+function renderEvents(g) {
+  const all = ((g.guard || {}).events || []).slice().reverse();
+  const shown = all.filter((e) => filter === "all" || e.severity === filter).slice(0, 200);
+  for (const f of ["all", "alert", "warn"]) $("ev-" + f).setAttribute("aria-pressed", String(f === filter));
+  if (!shown.length) return fill("events", h("p", { class: "muted" }, filter === "all" ? "Nothing recorded yet." : "None."));
+  fill("events", h("ul", { class: "list" }, shown.map((e) => h("li", { class: e.severity },
+    h("div", { class: "row" }, badge(e.severity), h("span", { class: "muted" }, when(e.time)), h("span", { class: "grow" }, e.text)),
+    e.finding && e.finding.snippet ? h("pre", {}, e.finding.snippet) : null))));
+}
+
+function renderVerify(g) {
+  fill("verify", g.verify && g.verify.length
+    ? g.verify.map((c) => h("div", {}, h("p", { class: "muted" }, c.label), h("div", { class: "cmd" }, h("code", {}, c.cmd), copyBtn(c.cmd))))
+    : h("p", { class: "muted" }, "Start a model to get the commands for its process."));
+  const lc = g.log_check || {}, gs = g.guard || {};
+  fill("log", h("p", {}, lc.ok ? badge("ok") : badge("alert"), " Guard log: ", h("code", {}, gs.log || ""), ". "
+      + (lc.ok ? plural(lc.lines || 0, "entry", "entries") + ", each line chained to the one before: no line was changed or removed."
+               : "The chain is broken: " + lc.why + ".")),
+    gs.log_error ? h("p", {}, badge("warn"), " " + gs.log_error) : null);
+}
+
+function renderFacts(g) {
+  const rules = (g.guard || {}).rules || [];
+  fill("facts", h("ul", { class: "facts" }, (g.facts || []).map((f) => h("li", {}, f.text))),
+    h("details", {}, h("summary", {}, plural(rules.length, "rule") + " the guard checks (utils/guard_rules.json)"),
+      h("ul", { class: "facts" }, rules.map((r) => h("li", {}, h("strong", {}, r.id), ": " + r.what + " (" + SEV[r.severity] + ", in " + r.where.join(" and ") + ")")))));
+}
+
+function render(g) {
+  last = g;
+  renderStatus(g); renderNetwork(g); renderModel(g); renderActivity(g); renderEvents(g); renderVerify(g); renderFacts(g);
+}
+
+function offline() {
+  $("status").className = "card status bad";
+  $("status-title").textContent = "The setup page is not answering";
+  $("status-text").textContent = "Start it again (launchpad, or model-setup --ui). While it is stopped, nothing is being watched.";
+  $("stop-btn").hidden = true;
+}
+
+async function poll() {
+  try { render(await api("/api/guard")); } catch (e) { offline(); }
+  setTimeout(poll, POLL_MS);
+}
+
+async function act(path, button) {
+  button.disabled = true;
+  try {
+    if (!token) token = (await api("/api/state")).token || "";
+    const out = await api(path, {});
+    if (out && out.guard) render(out); else render(await api("/api/guard"));
+  } catch (e) { offline(); }
+  button.disabled = false;
+}
+
+$("check-btn").onclick = () => act("/api/guard/check", $("check-btn"));
+$("stop-btn").onclick = () => act("/api/chat/stop", $("stop-btn"));
+for (const f of ["all", "alert", "warn"]) $("ev-" + f).onclick = () => { filter = f; if (last) renderEvents(last); };
+poll();
+</script>
+</body>
+</html>

@@ -204,7 +204,8 @@ class TestSourceAudit(unittest.TestCase):
         imports = [n for n in ast.walk(tree) if isinstance(n, (ast.Import, ast.ImportFrom))]
         self.assertEqual([getattr(n, "module", None) for n in imports], ["__future__"])
         calls = {n.func.id for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)}
-        self.assertLessEqual(calls, {"which", "len"}, "only the which() it is given, to say whether aider was found")
+        self.assertLessEqual(calls, {"which", "len", "str", "bool", "_js", "opencode"},
+                             "only the which() it is given (to say whether aider was found) and text building")
 
     def test_guard_runs_nothing_writes_only_its_log_and_talks_only_to_localhost(self):
         """guard.py watches llama-server. It starts no program (which() and run() are handed to it), asks only for

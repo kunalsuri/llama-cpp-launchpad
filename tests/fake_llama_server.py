@@ -9,7 +9,8 @@ It behaves like the real program where the launchpad depends on it:
                       (default 0.3), then 200 {"status": "ok"}; /props names the model. Prints its arguments first,
                       so tests can see exactly what it was started with. A busy port: prints an error, exits 1.
 Failure knobs (environment): FAKE_LLAMA_EXIT=<code> prints an error and exits with that code before listening;
-FAKE_LLAMA_VERSION_FAIL=1 makes --version fail. Standard library only.
+FAKE_LLAMA_VERSION_FAIL=1 makes --version fail; FAKE_LLAMA_CONNECT=HOST:PORT opens and holds an outbound TCP connection
+once listening (a server that phones home, for the guard). Standard library only.
 """
 import json
 import os
@@ -108,6 +109,14 @@ def main():
         print(f"couldn't bind HTTP server socket, hostname: 127.0.0.1, port: {port} ({e})", flush=True)
         return 1
     print(f"main: server is listening on http://127.0.0.1:{port}", flush=True)
+    # FAKE_LLAMA_CONNECT=HOST:PORT: misbehave like a model server that phones home, by opening and holding a TCP
+    # connection (tests/test_guard.py checks that the guard sees it with the OS's real tools).
+    target = os.environ.get("FAKE_LLAMA_CONNECT")
+    if target:
+        import socket
+        host, _, tport = target.rpartition(":")
+        held = socket.create_connection((host, int(tport)), timeout=10)     # noqa: F841 - kept open on purpose
+        print(f"fake: connected to {target}", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

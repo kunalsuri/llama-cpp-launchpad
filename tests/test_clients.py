@@ -4,7 +4,12 @@ Formats checked against each program's own documentation (November 2026):
   - Continue: docs/customize/model-providers/more/llamacpp.mdx (provider llama.cpp, apiBase without /v1)
   - aider: aider/website/docs/llms/openai-compat.md (OPENAI_API_BASE, OPENAI_API_KEY, --model openai/<name>)
   - llama-server: "model" is required in router mode and ignored with a single model (tools/server/README.md)
+  - OpenCode: the Config / ProviderConfig / PermissionConfig types of @opencode-ai/sdk 1.19.6 (npm, dist/v2/gen/
+    types.gen.d.ts): provider.<id>.{npm, name, options.{baseURL, apiKey}, models}, model, share "disabled",
+    autoupdate "notify", permission keys edit / bash / webfetch / websearch / external_directory / doom_loop with
+    "ask" | "allow" | "deny". Not in those types, so not verified here: the file name opencode.json.
 """
+import json
 import sys
 import unittest
 from pathlib import Path
@@ -59,6 +64,49 @@ class TestSnippets(unittest.TestCase):
         self.assertIn("names the model", rows["openai"]["note"])
         single = by_id(clients.snippets(8080, ["alpha"], "Linux", lambda n: ""))
         self.assertIn("any name", single["openai"]["note"])
+
+
+class TestOpenCode(unittest.TestCase):
+    """OpenCode is the agent: it reads files, runs commands and edits code on what the model says. Its config goes
+    through the guard's address when the guard runs, and asks before anything that acts."""
+
+    def config(self, guarded=8081, models=("Qwen3-Coder-30B",)):
+        r = by_id(clients.snippets(8080, list(models), "Linux", lambda n: "", guarded=guarded))["opencode"]
+        self.assertEqual(r["kind"], "file")
+        return r, json.loads(r["text"])
+
+    def test_it_is_valid_json_that_talks_to_the_guarded_address(self):
+        r, cfg = self.config()
+        p = cfg["provider"]["launchpad"]
+        self.assertEqual(p["npm"], "@ai-sdk/openai-compatible")
+        self.assertEqual(p["options"]["baseURL"], "http://127.0.0.1:8081/v1")
+        self.assertEqual(list(p["models"]), ["Qwen3-Coder-30B"])
+        self.assertEqual(cfg["model"], "launchpad/Qwen3-Coder-30B")
+        self.assertIn("Guard page", r["note"])
+
+    def test_anything_that_acts_needs_a_yes_and_nothing_leaves_the_project(self):
+        _, cfg = self.config()
+        perm = cfg["permission"]
+        for key in ("edit", "bash", "webfetch", "doom_loop"):
+            self.assertEqual(perm[key], "ask", key)
+        self.assertEqual(perm["external_directory"], "deny")
+        self.assertEqual(perm["websearch"], "deny")
+        self.assertEqual(cfg["share"], "disabled")
+        self.assertEqual(cfg["autoupdate"], "notify")
+
+    def test_without_the_guard_it_says_the_address_is_not_watched(self):
+        r, cfg = self.config(guarded=0)
+        self.assertEqual(cfg["provider"]["launchpad"]["options"]["baseURL"], "http://127.0.0.1:8080/v1")
+        self.assertIn("not watched", r["note"])
+
+    def test_model_names_with_quotes_stay_valid_json(self):
+        _, cfg = self.config(models=['odd"name\\x', "b"])
+        self.assertEqual(list(cfg["provider"]["launchpad"]["models"]), ['odd"name\\x', "b"])
+
+    def test_the_guarded_address_is_offered_to_any_openai_program_too(self):
+        r = by_id(clients.snippets(8080, ["m"], "Linux", lambda n: "", guarded=8081))["openai"]
+        self.assertIn("http://127.0.0.1:8081/v1", r["text"])
+        self.assertIn("checked by the guard", r["text"])
 
 
 if __name__ == "__main__":

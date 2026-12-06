@@ -95,6 +95,15 @@ class TestParsers(unittest.TestCase):
         self.assertEqual(self.normal(guard.parse_ss(SS, PID)), EXPECTED, "only this process's sockets")
         self.assertEqual(self.normal(guard.parse_netstat(NETSTAT, PID)), EXPECTED)
 
+    def test_lsof_output_without_fd_lines_is_still_read(self):
+        """Regression: real lsof prints no f (file descriptor) lines unless f is among the -F fields; a parser that
+        started each record at an f line dropped every socket, so a server that phoned home looked clean.
+        Output below is real lsof 4.95 (Linux) for `-FPnT`."""
+        real = "p20644\nPTCP\nn127.0.0.1:43357\nTST=LISTEN\nTQR=0\nTQS=0\nPTCP\nn10.0.0.5:5000->10.0.0.9:443\nTST=ESTABLISHED\n"
+        self.assertEqual(guard.parse_lsof(real), [
+            {"proto": "TCP", "local": "127.0.0.1:43357", "remote": "", "state": "LISTEN"},
+            {"proto": "TCP", "local": "10.0.0.5:5000", "remote": "10.0.0.9:443", "state": "ESTABLISHED"}])
+
     def test_ss_and_netstat_do_not_take_a_pid_that_only_starts_the_same(self):
         self.assertEqual(guard.parse_ss(SS, 424), [])
         self.assertEqual(guard.parse_netstat(NETSTAT, 424), [])
@@ -139,7 +148,7 @@ class TestConnections(unittest.TestCase):
     def test_lsof_is_asked_for_this_process_only(self):
         which, run, ran = tools(lsof=LSOF)
         guard.connections(PID, "Darwin", which, run)
-        self.assertEqual(ran[0][1:], ["-nP", "-a", "-p", str(PID), "-i", "-FPnT"])
+        self.assertEqual(ran[0][1:], ["-nP", "-a", "-p", str(PID), "-i", "-FfPnT"], "f asked for: records start there")
 
     def test_no_tool_found_is_reported_not_taken_for_no_connections(self):
         """Rule 5: a miss is logged with where it looked. None means "could not check", [] means "checked, none"."""
@@ -451,6 +460,64 @@ class TestAuditProxy(GuardBase):
                 return act[-1]
             time.sleep(0.02)
         self.fail("the exchange was never recorded")
+
+
+def lan_address():
+    """A non-loopback IPv4 address of this machine, or "". A UDP connect only picks a route: no packet is sent."""
+    import socket
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.connect(("10.255.255.255", 1))
+        ip = s.getsockname()[0]
+    except OSError:
+        return ""
+    finally:
+        s.close()
+    return "" if ip.startswith("127.") or ip == "0.0.0.0" else ip
+
+
+class TestRealProcess(GuardBase):
+    """The guard against a real process and the OS's real tools (lsof, ss or netstat): a stand-in llama-server that
+    opens a TCP connection to this machine's own network address, which is not loopback, so it counts as leaving
+    this computer. Nothing leaves the machine. Skipped, with the reason, when no tool or address is available."""
+
+    def test_a_real_outbound_connection_is_seen_with_the_os_tools(self):
+        import os
+        import platform
+        import shutil
+        import socket
+        import subprocess
+        from hardware import run_cmd
+        system = platform.system()
+        tools_here = ["netstat"] if system == "Windows" else ["lsof", "ss"] if system == "Linux" else ["lsof"]
+        if not any(shutil.which(t) for t in tools_here):
+            self.skipTest(f"none of {', '.join(tools_here)} is installed here")
+        ip = lan_address()
+        if not ip:
+            self.skipTest("this machine has no non-loopback IPv4 address to connect to")
+        listener = socket.create_server((ip, 0))
+        self.addCleanup(listener.close)
+        target = f"{ip}:{listener.getsockname()[1]}"
+        port = QuickServer(("127.0.0.1", 0), BaseHTTPRequestHandler)
+        free = port.server_address[1]
+        port.server_close()
+        proc = subprocess.Popen([sys.executable, str(HERE / "fake_llama_server.py"), "-m", "x.gguf", "--port", str(free)],
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                env=dict(os.environ, FAKE_LLAMA_CONNECT=target, FAKE_LLAMA_LOAD_S="0"))
+        self.addCleanup(proc.wait, 10)
+        self.addCleanup(proc.kill)
+        g = guard.Guard(self.log, system=system, which=shutil.which, run=run_cmd)
+        end, snap = time.monotonic() + 20, {}
+        while time.monotonic() < end:
+            snap = g.check_network(proc.pid)
+            if any(c["remote"] == target for c in snap["connections"] or []):
+                break
+            time.sleep(0.3)
+        self.assertTrue(any(c["remote"] == target and c["verdict"] == "alert" for c in snap["connections"] or []), snap)
+        alerts = [e["text"] for e in g.status()["events"] if e["severity"] == "alert"]
+        self.assertTrue(any(target in a for a in alerts), alerts)
+        self.assertTrue(any(c["verdict"] == "ok" and c["state"] == "LISTEN" for c in snap["connections"]),
+                        "its own 127.0.0.1 listener is fine")
 
 
 class TestTrust(unittest.TestCase):

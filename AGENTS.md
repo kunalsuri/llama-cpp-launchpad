@@ -37,6 +37,8 @@ llama-cpp-launchpad/
 │   ├── hf_radar.py            # Live HF GGUF radar, cluster classification, and historical snapshots
 │   ├── ui_server.py           # Localhost HTTP setup server (127.0.0.1, X-LP-Token, Host/Origin checks, strict CSP)
 │   ├── chat_server.py         # Lifecycle manager for llama-server (start, /health polling, logs, stop, busy-port lookup)
+│   ├── guard.py               # Guard: llama-server socket watch, agent audit proxy, chat-template check, hash-chained log
+│   ├── guard_rules.json       # The guard's rules (regex + examples it must catch and must not)
 │   ├── compare.py             # Side-by-side multi-model prompt benchmark runner via chat_server
 │   ├── detect_tools.py        # Read-only detector for Ollama, llama.cpp, LM Studio, Unsloth (Probe abstraction)
 │   ├── gguf.py                # Read-only GGUF binary header parser and KV cache memory estimator
@@ -47,6 +49,7 @@ llama-cpp-launchpad/
 │   └── models.catalog         # Curated pipe-delimited catalog of public GGUF models
 ├── ui/                        # Single-file vanilla HTML/CSS/JS interfaces (no build step, no external CDNs)
 │   ├── setup/index.html       # Setup, model radar, installed tools, My models, Compare, Router, Chat launcher
+│   ├── guard/index.html       # Guard page (/guard): status, connections, agent activity, events, check-it-yourself
 │   ├── tasks/index.html       # Summarize, Explain code, Rewrite UI with file drop and browser history
 │   └── translation/index.html # Translation UI with vous/tu switch and browser history
 ├── scripts/                   # Platform launchers and dev scripts (must maintain cross-OS parity)
@@ -63,6 +66,7 @@ llama-cpp-launchpad/
     ├── fake_llama_server.py   # Real localhost subprocess stand-in for llama-server
     ├── page_harness.js        # Node fake-DOM scenario harness for ui/setup/index.html
     ├── subpages_harness.js    # Node fake-DOM scenario harness for ui/tasks/index.html & ui/translation/index.html
+    ├── guard_harness.js       # Node fake-DOM scenario harness for ui/guard/index.html
     ├── browser_check.js       # Playwright Chromium layout/flow check for setup page (run via test_browser.py)
     ├── tasks_check.js         # Playwright Chromium check for ui/tasks/index.html
     ├── translation_check.js   # Playwright Chromium check for ui/translation/index.html
@@ -78,7 +82,7 @@ llama-cpp-launchpad/
 1. **Test first.** Write the test, watch it fail for the right reason, then fix. Bug fix = a test that reproduces the bug.
 2. **Tests must not depend on the machine running them.** Pin platform, chip, env vars, proxy vars, and PATH (`tests/fakes.py`, `mock.patch`, `tests/run.py` isolation). Never rely on host OS or hardware. Verify with `python tests/run.py --as mac|mac-intel|linux|linux-arm`.
 3. **"Installed" is not "can run".** Never show a command, button, or claim unless the exact program it needs was found. Say what is missing instead.
-4. **State machines need scenario tests, not string checks.** Test UI scripts with `tests/page_harness.js` and `tests/subpages_harness.js` (and `tests/browser_check.js` in CI), not by grepping HTML.
+4. **State machines need scenario tests, not string checks.** Test UI scripts with `tests/page_harness.js`, `tests/subpages_harness.js` and `tests/guard_harness.js` (and `tests/browser_check.js` in CI), not by grepping HTML.
 5. **Log misses as well as hits.** Any search or discovery check must record where it looked and found nothing.
 6. **Never rebuild arguments by guessing how the user typed them.** Use parsed values (`--min 85` and `--min=85`).
 7. **Launchers keep the tool's exit status.** Save `$?` / `%errorlevel%` before any pause or cleanup, then return it (enforced by `test_harness.TestLauncherExitStatus`).
@@ -134,6 +138,8 @@ python utils/hf_radar.py --history --cli
 - `LP_RAM_MB`, `LP_VRAM_MB`, `LP_GPU_USABLE`: Override detected RAM, VRAM, or GPU usability (`1`/`0`).
 - `MODELS_DIR`, `STATE_FILE`, `LP_RADAR_DIR`: Override storage locations (pinned to temp dirs during tests).
 - `LLAMA_SERVER`, `LLAMA_BENCH`, `PORT`, `EXTRA_ARGS`: Explicit binary paths, server port, and extra flags.
+- `LP_ALLOW_LAN`: `1` allows a non-loopback `--host` in `EXTRA_ARGS` (refused otherwise, as are llama-server's own download flags).
+- `LP_GUARD_LOG`: The guard's log file (pinned to a temp dir during tests).
 
 ---
 

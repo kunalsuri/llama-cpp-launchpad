@@ -92,16 +92,17 @@ def _conn(proto: str, local: str, peer: str, state: str) -> dict:
 
 # --- Reading the OS's own tools ----------------------------------------------------------------------------------
 def parse_lsof(out: str) -> list:
-    """`lsof -nP -a -p PID -i -FPnT`: one record per open file, started by an f line (lsof always prints it)."""
+    """`lsof -nP -a -p PID -i -FfPnT`: one record per open file. A record starts at its f line; lsof prints f lines
+    only when f is asked for, so a P line that would overwrite the current record's protocol starts one too."""
     conns, cur = [], None
     for line in (out or "").splitlines():
         tag, value = line[:1], line[1:]
-        if tag == "f":
+        if tag == "f" or (tag == "P" and (cur is None or cur["proto"])):
             cur = {"proto": "", "local": "", "peer": "", "state": ""}
             conns.append(cur)
-        elif cur is None:
+        if cur is None or tag == "f":
             continue
-        elif tag == "P":
+        if tag == "P":
             cur["proto"] = value
         elif tag == "n":
             cur["local"], _, cur["peer"] = value.partition("->")
@@ -144,7 +145,7 @@ def connections(pid: int, system: str, which, run) -> tuple:
             looked.append(f"{name}: not found")
             continue
         if name == "lsof":
-            conns = parse_lsof(run([exe, "-nP", "-a", "-p", str(pid), "-i", "-FPnT"]))
+            conns = parse_lsof(run([exe, "-nP", "-a", "-p", str(pid), "-i", "-FfPnT"]))
         elif name == "ss":
             conns = parse_ss(run([exe, "-tunapH"]), pid)
         else:

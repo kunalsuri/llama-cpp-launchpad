@@ -149,7 +149,9 @@ Small models (around 1B) translate roughly; 4B and up do much better.
 ## Use it from other programs
 
 While a model runs, `llama-server` serves an OpenAI-compatible API at `http://localhost:8080/v1`. The setup page shows
-the address, key and model name to paste, plus ready settings for Open WebUI, Continue and aider.
+the address, key and model name to paste, plus ready settings for Open WebUI, Continue, aider and the OpenCode coding
+agent. OpenCode's settings go through the guard and ask before every edit, command or web fetch: see
+[Watch what the local AI does](docs/guides/security.md).
 
 For conversation history, document upload or web search, see [Using Open WebUI](docs/open-webui.md).
 
@@ -198,6 +200,8 @@ Environment variables, on every platform:
 | `CHECK_DAYS` | `7` | Days between new-model prompts (`0` = never) |
 | `INCLUDE_ALL` | off | `1` = also suggest community fine-tunes and unknown authors |
 | `LP_RAM_MB`, `LP_VRAM_MB` | detected | Override detected RAM / graphics memory |
+| `LP_ALLOW_LAN` | off | `1` = allow a network `--host` in `EXTRA_ARGS` (refused otherwise: anyone on your network could use the model) |
+| `LP_GUARD_LOG` | `.launchpad-guard.log` | Where the guard keeps its log |
 
 ```bash
 PORT=9000 UI=translation ./scripts/unix/serve.sh
@@ -228,6 +232,11 @@ PORT=9000 UI=translation ./scripts/unix/serve.sh
 
 ## Privacy and safety
 
+- **The Guard page** (`/guard` on the setup page) watches the running llama-server: its network connections, the chat
+  template inside the model file, and every reply and tool call an agent gets through the guarded address. It cannot
+  see inside a model, and it says so. See [Watch what the local AI does](docs/guides/security.md).
+- llama-server is always started with `--host 127.0.0.1`. `EXTRA_ARGS` that would open it to the network, or make it
+  download a model by itself, are refused with the reason.
 - The setup page listens only on `127.0.0.1`, loads nothing from the internet into the page, and every action that
   changes something (download, install, start, stop) needs the page's own token.
 - Network access is limited to Hugging Face (models) and GitHub releases (llama.cpp), over HTTPS. Downloads are checked

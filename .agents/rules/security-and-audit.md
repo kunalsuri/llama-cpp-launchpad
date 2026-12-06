@@ -61,6 +61,15 @@ Violations cause immediate test failures.
   - `local_models.py`: the only module that deletes models (one `.unlink()` inside `models/` after `_inside()` verification).
   - `router.py`: writes only `.launchpad-models.ini` (`write_text` + `os.replace`).
   - `chat_server.py`, `compare.py`, `detect_tools.py`, `gguf.py`, `hf_discover.py`: write nothing (`gguf.py` opens files `"rb"` only).
+  - `guard.py`: writes only its log (one `open(self.log_file, "a", ...)`); starts no program (it is handed `which`/`run`, and asks
+    only for `lsof`, `ss`, `netstat`); its audit proxy listens on and connects to `127.0.0.1` only. Its detection patterns live in
+    `utils/guard_rules.json` (data, not code), which is why the personal-path needles above may appear there.
+
+## 4b. llama-server Launch Invariants
+
+- `chat_server.ChatServer.command()` always passes `--host 127.0.0.1`; `serve.sh` and `serve.ps1` do the same.
+- `chat_server.unsafe_extra()` (and the same checks in both serve scripts) refuse `EXTRA_ARGS` with a non-loopback `--host`
+  (unless `LP_ALLOW_LAN=1`) or llama-server's own download flags (`-hf*`, `--hf-*`, `-mu`/`--model-url`, `-dr`/`--docker-repo`).
 
 ---
 

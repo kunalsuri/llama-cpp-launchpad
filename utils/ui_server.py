@@ -20,6 +20,7 @@ import secrets
 import shutil
 import sys
 import threading
+import time
 import webbrowser
 from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 from pathlib import Path
@@ -30,12 +31,15 @@ import clients
 import compare
 import detect_tools
 import gguf
+import guard
 import hf_discover
 import llama_install
 import local_models
 import router
 
 PAGE = Path(__file__).resolve().parent.parent / "ui" / "setup" / "index.html"
+GUARD_PAGE = Path(__file__).resolve().parent.parent / "ui" / "guard" / "index.html"
+GUARD_EVERY = 3                                  # seconds between the guard's checks of the running llama-server
 USES = ("chat", "coding", "translation", "fast")
 SEARCH_FOR_USE = {"coding": "coder"}            # extra Hub search text per use
 MAX_BODY = 4096
@@ -181,6 +185,13 @@ class App:
         self.installer = self.make_installer()
         # Starting a chat and installing llama.cpp exclude each other: an install replaces the files a chat runs.
         self.run_lock = threading.Lock()
+        # The guard (guard.py): watches the llama-server this page runs, and puts an audit address in front of it.
+        self.guard = guard.Guard(guard.log_path(), system=lambda: self.probe.system,
+                                 which=lambda name: self.probe.which(name),
+                                 run=lambda args, timeout=20: self.probe.run(args, timeout))
+        self.guard_proxy = None
+        self.guard_pid = None
+        self.guard_lock = threading.Lock()
 
     def make_installer(self, **kw):
         args = dict(bin_dir=lambda: self.bin_dir, system=lambda: self.probe.system, machine=lambda: self.probe.machine,
@@ -234,8 +245,47 @@ class App:
             return self.installer.start(variant)
 
     def close(self) -> None:
-        """The page server is stopping: stop the chat it started (and nothing else)."""
+        """The page server is stopping: stop the chat it started (and nothing else), and the guard's address."""
         self.chat.stop()
+        self.guard_tick()
+
+    # --- the guard (guard.py) ---------------------------------------------------------------------------------
+    def guard_tick(self) -> None:
+        """One round of the guard: follow the chat server (a new one is watched and gets an audit address; a stopped
+        one closes it), then check its network connections. serve() runs this every GUARD_EVERY seconds."""
+        with self.guard_lock:
+            c = self.chat.status()
+            pid = c.get("pid") if c.get("state") in CHAT_BUSY else None
+            if pid != self.guard_pid and self.guard_pid is not None:
+                if self.guard_proxy is not None:
+                    self.guard_proxy.stop()
+                self.guard.record("info", "session", f"llama-server (process {self.guard_pid}) stopped; the guarded "
+                                                     "address is closed.")
+                self.guard_proxy, self.guard_pid = None, None
+            if pid is not None and pid != self.guard_pid:
+                self.guard_pid = pid
+                self.guard.record("info", "session", f"Watching llama-server (process {pid}), {c.get('model') or 'a model'}.")
+                if c.get("model_path"):
+                    self.guard.check_model(Path(c["model_path"]))
+                proxy = guard.AuditProxy(self.guard, c["port"])
+                if proxy.start(c["port"] + 1 if c["port"] < 65535 else 0):
+                    self.guard_proxy = proxy
+                    self.guard.record("info", "session", f"Guarded address for agents: http://127.0.0.1:{proxy.port}/v1")
+                else:
+                    self.guard.record("warn", "session", "No free port for the guarded address, so agent traffic is "
+                                                         "not checked. Stop other programs and start the chat again.")
+            if pid is not None:
+                self.guard.check_network(pid)
+
+    def guard_status(self) -> dict:
+        c = self.chat.status()
+        proxy = self.guard_proxy.port if self.guard_proxy is not None else 0
+        ok, lines, why = guard.verify_log(self.guard.log_file)
+        return {"guard": self.guard.status(), "every": GUARD_EVERY, "system": self.probe.system,
+                "chat": {k: c.get(k) for k in ("state", "pid", "port", "model", "url")},
+                "proxy": {"port": proxy, "url": f"http://127.0.0.1:{proxy}/v1"} if proxy else None,
+                "verify": guard.verify_commands(self.probe.system, self.guard_pid) if self.guard_pid else [],
+                "facts": guard.FACTS, "log_check": {"ok": ok, "lines": lines, "why": why}}
 
     # --- read-only answers ------------------------------------------------------------------------
     def state(self) -> dict:
@@ -445,7 +495,8 @@ class App:
         if c.get("state") != "running":
             return {"error": "Start a chat (or All my models) first: other programs connect to the running llama-server."}
         names = c.get("router") or [Path(c.get("model_path") or "local").stem]
-        return {"clients": clients.snippets(c["port"], names, self.probe.system, self.probe.which)}
+        guarded = self.guard_proxy.port if self.guard_proxy is not None else 0
+        return {"clients": clients.snippets(c["port"], names, self.probe.system, self.probe.which, guarded=guarded)}
 
     def chat_start(self, body: dict):
         port, preset, ctx = body.get("port"), body.get("preset"), body.get("ctx")
@@ -912,6 +963,13 @@ def make_handler(app: App):
                     return self.send(200, PAGE.read_bytes(), "text/html; charset=utf-8")
                 except OSError:
                     return self.reply(500, {"error": "ui/setup/index.html is missing"})
+            if url.path == "/guard":
+                try:
+                    return self.send(200, GUARD_PAGE.read_bytes(), "text/html; charset=utf-8")
+                except OSError:
+                    return self.reply(500, {"error": "ui/guard/index.html is missing"})
+            if url.path == "/api/guard":
+                return self.reply(200, app.guard_status())
             if url.path == "/api/state":
                 return self.reply(200, app.state())
             if url.path == "/api/recommend":
@@ -993,6 +1051,9 @@ def make_handler(app: App):
                 return self.reply(code, out)
             if path == "/api/chat/stop":
                 return self.reply(200, app.chat.stop())
+            if path == "/api/guard/check":
+                app.guard_tick()
+                return self.reply(200, app.guard_status())
             if path == "/api/llama/install":
                 code, out = app.llama_install(body)
                 return self.reply(code, out)
@@ -1040,8 +1101,18 @@ def serve(ms, port: int = 8765, open_browser: bool = True, initial_hash: str = "
     target = f"{initial_hash}" if initial_hash else ""
     url = f"http://127.0.0.1:{server.server_address[1]}/{target}"
     print(f"\n  llama-cpp-launchpad setup page: {url}\n  Only this computer can open it. Press Ctrl+C to stop.\n")
+    print(f"  Guard (what the local AI does): http://127.0.0.1:{server.server_address[1]}/guard\n")
     if open_browser:
         threading.Timer(0.6, webbrowser.open, [url]).start()
+
+    def watch():
+        while True:
+            try:
+                app.guard_tick()
+            except Exception as e:                  # noqa: BLE001 - the guard must keep running, and say why it missed
+                app.guard.record("warn", "guard", f"A guard check failed: {e}")
+            time.sleep(GUARD_EVERY)
+    threading.Thread(target=watch, daemon=True).start()
     try:
         server.serve_forever()
     except KeyboardInterrupt:

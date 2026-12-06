@@ -460,7 +460,7 @@ class TestSuiteLeavesTheProjectAlone(unittest.TestCase):
     overwriting the developer's own setup. The runner (and conftest.py for pytest) points them at a temp dir."""
 
     def test_state_models_and_radar_dirs_point_outside_the_project(self):
-        for var in ("STATE_FILE", "MODELS_DIR", "LP_RADAR_DIR"):
+        for var in ("STATE_FILE", "MODELS_DIR", "LP_RADAR_DIR", "LP_GUARD_LOG"):
             value = os.environ.get(var)
             self.assertTrue(value, f"{var} is not set: run the tests with tests/run.py or pytest")
             self.assertNotIn(ROOT.resolve(), Path(value).resolve().parents, f"{var}={value} is inside the project")
