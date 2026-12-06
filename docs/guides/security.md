@@ -92,8 +92,9 @@ or removed from the middle, the page says where. It **cannot** show that the las
 deleted: what is left is still an unbroken chain. Nor can it stop someone who can write to your files from rewriting
 the whole log. If you need proof, keep a copy (or the last line's `hash`) somewhere else.
 
-Two setup pages running at once share the default log. Each reads the last line's hash just before it writes, so they
-keep one chain; two lines written at the very same instant can still break it, and the check then says where.
+Two setup pages running at once share the default log. Each takes an OS lock on the log (`flock` on macOS and Linux,
+`msvcrt.locking` on Windows), reads the last line's hash and appends its line before letting go, so they keep one
+chain. The lock only coordinates the guard's own writers: it does not stop another program from changing the file.
 
 The log holds what the guard flagged (the rule, the matched text and a little around it) and when models started and
 stopped. It does not keep your prompts or whole replies.

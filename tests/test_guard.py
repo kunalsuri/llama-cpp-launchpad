@@ -297,6 +297,21 @@ class TestGuard(GuardBase):
             g2.record("info", "test", f"second {i}")
         self.assertEqual(guard.verify_log(self.log), (True, 6, ""))
 
+    def test_separate_processes_writing_at_the_same_moment_keep_one_chain(self):
+        """Two setup pages are two processes: an OS lock on the log makes read-tip-and-append one step."""
+        import subprocess
+        go = self.log.parent / "go"
+        writer = ("import sys, time, pathlib; sys.path.insert(0, sys.argv[1]); import guard\n"
+                  "g = guard.Guard(sys.argv[2], rules=[])\n"
+                  "while not pathlib.Path(sys.argv[3]).exists(): time.sleep(0.001)\n"
+                  "for i in range(150): g.record('info', 'test', sys.argv[4] + ' ' + str(i))\n")
+        procs = [subprocess.Popen([sys.executable, "-c", writer, str(guard.ROOT / "utils"), str(self.log), str(go), f"p{n}"])
+                 for n in range(4)]
+        time.sleep(0.5)
+        go.write_text("", encoding="utf-8")
+        self.assertEqual([p.wait(timeout=60) for p in procs], [0, 0, 0, 0])
+        self.assertEqual(guard.verify_log(self.log), (True, 600, ""))
+
     def test_a_log_that_is_not_a_log_is_a_failed_check_not_a_crash(self):
         cases = {"a folder": None, "not UTF-8": b"\xff\xfe\n", "a JSON list": b"[1, 2]\n",
                  "a JSON string": b'"x"\n'}

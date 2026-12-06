@@ -37,6 +37,12 @@ import time
 from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 from pathlib import Path
 
+try:                                # the log lock: flock on macOS and Linux, msvcrt.locking on Windows
+    import fcntl
+except ImportError:
+    fcntl = None
+    import msvcrt
+
 ROOT = Path(__file__).resolve().parent.parent
 RULES_FILE = Path(__file__).resolve().parent / "guard_rules.json"
 LOG_NAME = ".launchpad-guard.log"
@@ -48,6 +54,7 @@ MAX_SCAN = 2_000_000              # characters of one reply that are checked
 MAX_BODY = 64 * 1024 * 1024       # agents send whole files as context; anything bigger is refused
 CHUNK = 65536                     # rule 9: write in small chunks
 TIP_BYTES = 262144                # the end of the log read to find the last line's hash (log lines are far shorter)
+LOCK_AT = 1 << 40                 # Windows locks a byte range: one far past the end, so reading the log is never blocked
 SNIPPET = 80                      # characters shown either side of a match
 UPSTREAM_TIMEOUT = 3600           # a long answer on a slow computer
 STATES = {"ESTAB": "ESTABLISHED", "LISTENING": "LISTEN", "UNCONN": ""}
@@ -276,6 +283,17 @@ def parse_stream(body: bytes) -> tuple:
     return "".join(texts), list(calls.values())
 
 
+def _lock(f, on: bool) -> None:
+    """Take (on) or give back the log for this open file alone, across processes: two setup pages are two
+    processes, and reading the chain's tip then appending must be one step. Waits for the other writer; on Windows
+    msvcrt gives up after about 10 seconds with OSError (the event then stays on the page only)."""
+    if fcntl is not None:
+        fcntl.flock(f.fileno(), fcntl.LOCK_EX if on else fcntl.LOCK_UN)
+    else:
+        f.seek(LOCK_AT)
+        msvcrt.locking(f.fileno(), msvcrt.LK_LOCK if on else msvcrt.LK_UNLCK, 1)
+
+
 def _strings(value) -> list:
     """Every string inside decoded JSON, in order."""
     if isinstance(value, str):
@@ -358,21 +376,25 @@ class Guard:
         return self._system() if callable(self._system) else self._system
 
     def record(self, severity: str, kind: str, text: str, **detail) -> dict:
-        """Keep the event for the page and append it to the log. The tip of the chain is read from the file itself
-        just before each line is added, so two setup pages sharing one log (the second fell forward to another
-        port) keep a single chain. Two lines written at the very same instant can still break it: the check then
-        says where."""
+        """Keep the event for the page and append it to the log. Under an OS lock on the log, the tip of the chain
+        is read from the file itself and the line appended, so two setup pages sharing one log (the second fell
+        forward to another port) keep a single chain."""
         event = {"time": time.time(), "severity": severity, "kind": kind, "text": text, **detail}
         with self.lock:
             self.events.append(event)
             self.counts[severity] += 1
             try:
                 with open(self.log_file, "ab+") as f:
-                    f.seek(0, os.SEEK_END)
-                    f.seek(max(0, f.tell() - TIP_BYTES))
-                    entry = dict(event, prev=_tip(f.read()))
-                    entry["hash"] = _sha256(json.dumps(entry, sort_keys=True))
-                    f.write((json.dumps(entry, sort_keys=True) + "\n").encode("utf-8"))
+                    _lock(f, True)
+                    try:
+                        f.seek(0, os.SEEK_END)
+                        f.seek(max(0, f.tell() - TIP_BYTES))
+                        entry = dict(event, prev=_tip(f.read()))
+                        entry["hash"] = _sha256(json.dumps(entry, sort_keys=True))
+                        f.write((json.dumps(entry, sort_keys=True) + "\n").encode("utf-8"))
+                        f.flush()
+                    finally:
+                        _lock(f, False)
                 self.log_error = ""
             except OSError as e:
                 self.log_error = f"The guard log {self.log_file} could not be written ({e}); events are kept on the page only."

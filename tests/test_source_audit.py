@@ -24,6 +24,7 @@ ALLOWED_IMPORTS = {"__future__", "argparse", "csv", "ctypes", "datetime", "io", 
                    "struct",                         # gguf.py: decoding a model file's binary header
                    "statistics",                     # compare.py: mean speed over the prompts
                    "ipaddress",                      # guard.py: is a socket's address this computer only?
+                   "fcntl", "msvcrt",                # guard.py: an OS lock on its log (fcntl on macOS/Linux, msvcrt on Windows)
                    "hardware", "hf_discover", "ui_server", "detect_tools", "hf_radar", "model_setup",
                    "chat_server", "llama_install", "gguf", "local_models", "compare", "router",
                    "clients", "guard"}      # local modules
