@@ -1,194 +1,148 @@
 # AGENTS.md — llama-cpp-launchpad AI Agent Guide
 
-Welcome, Agent. This document establishes the core architecture, operational constraints, development workflows, and golden rules for working on **`llama-cpp-launchpad`**.
+This file is the **single source of truth** for AI agents and contributors working in `llama-cpp-launchpad`.
+(`CLAUDE.md` points here; see [tests/README.md](tests/README.md) for the full test harness guide.)
 
 ---
 
-## 1. Project Mission & Mental Model
+## 1. Project Mission & Runtime Constraint
 
 **`llama-cpp-launchpad`** is a zero-friction, cross-platform launcher, recommender, and runner for local LLMs powered by `llama.cpp`'s `llama-server`.
 
 - **Core Mantra**: *"Local AI in one command."*
-- **Primary Value**: Hardware-aware model selection, automatic downloading with resume support, speed benchmarking, periodic update discovery from Hugging Face, and turnkey browser UIs.
-- **Target Platforms**: Windows (PowerShell 5.1+ / 7), macOS (Bash / .command), and Linux (Bash).
-- **Zero Third-Party Runtime Dependencies**: Everything inside `utils/` runs strictly on the **Python standard library** (Python 3.9+). No `pip` dependencies are permitted for the runtime application.
+- **Target Platforms**: Windows (PowerShell 5.1+ / 7 & `.bat`), macOS (Bash & `.command`), and Linux (Bash).
+- **Zero Third-Party Runtime Dependencies**: Everything inside `utils/` runs strictly on the **Python standard library** (Python 3.10+). No `pip` packages are permitted for the runtime application; `requirements.txt` and `package.json` are for developer/test tooling only.
 
 ---
 
-## 2. Repository Layout & Architecture
+## 2. Repository Layout
 
-```
+```text
 llama-cpp-launchpad/
-├── AGENTS.md                  # Root agent guide and workspace instructions (this file)
+├── AGENTS.md                  # Canonical agent guide and numbered rules (this file)
+├── CLAUDE.md                  # Pointer to AGENTS.md
 ├── README.md                  # End-user documentation
-├── requirements.txt           # Developer dependencies only (pytest)
-├── LICENSE                    # MIT License
-├── .agents/                   # AI-native agent definitions
-│   ├── rules/                 # Specialized workspace rules
-│   │   ├── security-and-audit.md  # Strict source-audit security constraints
-│   │   ├── code-style.md          # Python standard library & cross-platform conventions
-│   │   └── testing-standards.md   # Testing, mocking, and coverage rules
-│   └── skills/                # Workflow runbooks
-│       ├── audit-codebase/    # Static AST security audit runner
-│       ├── run-tests/         # Test suite runner & diagnostic workflows
-│       ├── manage-catalog/    # Curated models.catalog update & validation workflow
-│       ├── hardware-diagnostics/ # Hardware profiling & environment override workflow
-│       └── dev-environment/   # Dev venv, setup scripts, and UI dev server
+├── pytest.ini                 # Pytest config (promotes SyntaxWarning/FutureWarning/invalid escape to errors)
+├── requirements.txt           # Developer Python dependencies only (pytest, coverage)
+├── package.json               # Developer Node dependencies only (Playwright, xterm for browser tests/docs-media)
+├── .github/workflows/ci.yml   # Matrix CI: {ubuntu, macos, windows} x {3.10, 3.13}, coverage, personas, real browser
+├── .agents/                   # Shared agent rules and skills (agentskills.io)
+│   ├── rules/                 # code-style.md, security-and-audit.md, testing-standards.md
+│   └── skills/                # audit-codebase, dev-environment, hardware-diagnostics, hf-radar, lessons-learnt, manage-catalog, run-tests
+├── .claude/                   # Claude Code permissions and workflow skills (test-first, pre-push)
+├── utils/                     # Core runtime modules (Python standard library ONLY)
+│   ├── model_setup.py         # Main CLI wizard, model downloads, speed test, update checker, profile args
+│   ├── hardware.py            # Hardware profiling (RAM, CPU, GPU, CUDA driver version, .hardware.env)
+│   ├── hf_discover.py         # Pure-logic Hugging Face Hub model evaluation/ranking (zero I/O)
+│   ├── hf_radar.py            # Live HF GGUF radar, cluster classification, and historical snapshots
+│   ├── ui_server.py           # Localhost HTTP setup server (127.0.0.1, X-LP-Token, Host/Origin checks, strict CSP)
+│   ├── chat_server.py         # Lifecycle manager for llama-server (start, /health polling, logs, stop, busy-port lookup)
+│   ├── compare.py             # Side-by-side multi-model prompt benchmark runner via chat_server
+│   ├── detect_tools.py        # Read-only detector for Ollama, llama.cpp, LM Studio, Unsloth (Probe abstraction)
+│   ├── gguf.py                # Read-only GGUF binary header parser and KV cache memory estimator
+│   ├── llama_install.py       # Official ggml-org/llama.cpp release installer/updater into bin/
+│   ├── local_models.py        # Safe models/ scanner, projector pairing, and constrained model deletion
+│   ├── router.py              # llama-server router mode preset INI writer (.launchpad-models.ini)
+│   ├── clients.py             # Config snippets for OpenAI-API clients, Open WebUI, Continue, and aider
+│   └── models.catalog         # Curated pipe-delimited catalog of public GGUF models
+├── ui/                        # Single-file vanilla HTML/CSS/JS interfaces (no build step, no external CDNs)
+│   ├── setup/index.html       # Setup, model radar, installed tools, My models, Compare, Router, Chat launcher
+│   ├── tasks/index.html       # Summarize, Explain code, Rewrite UI with file drop and browser history
+│   └── translation/index.html # Translation UI with vous/tu switch and browser history
+├── scripts/                   # Platform launchers and dev scripts (must maintain cross-OS parity)
+│   ├── win/                   # Windows .bat, serve.ps1, dev-setup.ps1, dev-test.ps1, dev-run-ui.ps1
+│   ├── unix/                  # Linux/macOS .sh launchers + test.sh
+│   └── mac/                   # Double-clickable macOS .command wrappers (mode 100755)
+├── tools/docs-media/          # Real-program screenshot/GIF/video capture & manifest validation (capture.py)
+├── data/hf_history/           # Radar historical snapshots (snapshots/, latest.json, previous.json, history.jsonl)
 ├── models/                    # Target directory for downloaded .gguf models (git-ignored)
-│   └── README.md              # Instructions for manual downloads
-├── utils/                     # Core runtime modules (STANDARD LIBRARY ONLY)
-│   ├── model_setup.py         # Main CLI wizard, download manager, speed test, update checker
-│   ├── hardware.py            # Hardware profiling (RAM, CPU, GPU detection & llama.cpp compatibility)
-│   ├── hf_discover.py         # Pure-logic Hugging Face Hub model discovery and ranking (offline-capable)
-│   ├── ui_server.py           # Localhost HTTP server for setup page (token-authenticated, strict CSP)
-│   └── models.catalog         # Curated catalog of battle-tested GGUF models
-├── ui/                        # Turnkey web frontends (pure vanilla HTML/CSS/JS, zero build step)
-│   ├── setup/index.html       # Web-based model recommendation and download wizard
-│   └── translation/index.html # Dedicated translation interface communicating with llama-server
-├── scripts/                   # Platform-specific launcher and utility scripts
-│   ├── win/                   # Windows PowerShell & Batch scripts (serve.ps1, dev-setup.ps1, etc.)
-│   ├── unix/                  # Linux / Unix Bash scripts (serve.sh, model-setup.sh, ui.sh)
-│   └── mac/                   # macOS .command double-clickable wrappers
-└── tests/                     # Test suite (all tests run offline without GPU/llama.cpp)
-    ├── fixtures/              # Mock API responses, meminfo files, and benchmark outputs
-    ├── test_hardware.py       # Hardware detection and report file tests
-    ├── test_hf_discover.py    # Discovery ranking, quant parsing, and candidate filtering tests
-    ├── test_model_setup.py    # CLI wizard, download manager, fit calculator, and update tests
-    ├── test_source_audit.py   # AST security audit verifying code invariants
-    └── test_ui_server.py      # Localhost server security, token auth, CSP, and route tests
+└── tests/                     # Offline test suite, AST source audit, harness checks, fakes, and JS harnesses
+    ├── run.py                 # Canonical test runner on every OS and CI (isolates state, models, radar, proxies)
+    ├── conftest.py            # Pytest safety net reusing run.isolate_user_state()
+    ├── fakes.py               # FakeProbe virtual machine for cross-OS testing without executing host tools
+    ├── fake_llama_server.py   # Real localhost subprocess stand-in for llama-server
+    ├── page_harness.js        # Node fake-DOM scenario harness for ui/setup/index.html
+    ├── subpages_harness.js    # Node fake-DOM scenario harness for ui/tasks/index.html & ui/translation/index.html
+    ├── browser_check.js       # Playwright Chromium layout/flow check for setup page (run via test_browser.py)
+    ├── tasks_check.js         # Playwright Chromium check for ui/tasks/index.html
+    ├── translation_check.js   # Playwright Chromium check for ui/translation/index.html
+    ├── test_source_audit.py   # Static AST security and sandbox audit over utils/*.py
+    ├── test_harness.py        # Mechanical enforcement of repo/TDD/launcher/CI invariants
+    └── test_*.py              # Module, docs, and browser test suites (one test_<name>.py per utils/<name>.py)
 ```
 
 ---
 
-## 3. The Golden Rules & Non-Negotiable Invariants
+## 3. Golden Rules (Each Exists Because It Caused a Real Bug)
 
-Every agent working on this codebase **MUST** uphold these invariants. Any pull request or commit that violates them will fail automated testing (`test_source_audit.py`).
-
-### Rule 1: Python Standard Library Only in `utils/`
-- Runtime code in `utils/*.py` **must not** import any package that requires `pip install`.
-- Only explicitly whitelisted standard library modules and local modules are permitted:
-  - Allowed stdlib: `__future__`, `argparse`, `csv`, `ctypes`, `datetime`, `io`, `json`, `os`, `platform`, `re`, `shutil`, `subprocess`, `sys`, `urllib`, `pathlib`, `winreg`, `http`, `secrets`, `threading`, `webbrowser`.
-  - Allowed local modules: `hardware`, `hf_discover`, `ui_server`.
-- `requirements.txt` is strictly for development tooling (e.g. `pytest`).
-
-### Rule 2: No Dynamic Code Execution or Raw Shells
-- **Banned built-ins**: `eval`, `exec`, `compile`, `__import__`.
-- **Banned OS methods**: `os.system`, `os.popen`, `os.startfile`, `os.spawn*`, `os.fork`, `os.exec*`.
-- **Subprocess calls**:
-  - Must **never** pass `shell=True`.
-  - Must **never** pass raw command strings (`subprocess.run("command string")` is banned).
-  - Must pass argument lists (`subprocess.run(["cmd", "arg1"])`).
-  - Permitted executables in `run_cmd` are strictly whitelisted:
-    `{"nvidia-smi", "sysctl", "--list-devices", "llama-server", "llama-bench"}`.
-
-### Rule 3: Network & Privacy Sandbox
-- Network access is strictly restricted to:
-  - `huggingface.co`
-  - `github.com`
-  - `127.0.0.1` / `localhost`
-- All outgoing HTTP requests must pass through `urllib.request.urlopen`.
-- Request headers are strictly restricted to `User-Agent` and `Range` (for resumable downloads).
-- **No request bodies**: Sending request bodies (`urlopen(..., data=...)`) is banned to prevent data exfiltration.
-- **No personal data collection**: Probing usernames (`getpass`, `getuser`), hostnames (`gethostname`, `platform.node`), or machine IDs is strictly forbidden.
-- **No reading personal directories**: Never touch `.ssh`, `.aws`, `.gnupg`, `Cookies`, `Login Data`, `id_rsa`, `.netrc`, `keychain`, `.bash_history`.
-
-### Rule 4: Filesystem Boundaries
-- Runtime file writes are strictly confined to:
-  - `models/` (downloaded `.gguf` and partial `.part` files)
-  - `.launchpad-state` (local state: installed model, speed test results, last check timestamp)
-  - `.hardware.env` (hardware profile summary written by `hardware.py`)
-- Broad file deletion functions (`shutil.rmtree`, `os.remove`, `unlink`, `rmdir`) are strictly restricted in `model_setup.py` to prevent accidental deletion of user data.
-
-### Rule 5: Pure Logic Separation in `hf_discover.py`
-- `utils/hf_discover.py` must remain completely pure: **zero network access, zero file access**.
-- It only processes data structures passed to it in-memory. This guarantees deterministic, 100% offline-testable discovery rules.
-
-### Rule 6: Cross-Platform Compatibility & Parity
-- Never assume a POSIX shell or Windows PowerShell exclusively. Always maintain parity between `scripts/win/` and `scripts/unix/`.
-- Always use `pathlib.Path` or `os.path` for path manipulation. Avoid hardcoded path separators (`/` or `\`).
+1. **Test first.** Write the test, watch it fail for the right reason, then fix. Bug fix = a test that reproduces the bug.
+2. **Tests must not depend on the machine running them.** Pin platform, chip, env vars, proxy vars, and PATH (`tests/fakes.py`, `mock.patch`, `tests/run.py` isolation). Never rely on host OS or hardware. Verify with `python tests/run.py --as mac|mac-intel|linux|linux-arm`.
+3. **"Installed" is not "can run".** Never show a command, button, or claim unless the exact program it needs was found. Say what is missing instead.
+4. **State machines need scenario tests, not string checks.** Test UI scripts with `tests/page_harness.js` and `tests/subpages_harness.js` (and `tests/browser_check.js` in CI), not by grepping HTML.
+5. **Log misses as well as hits.** Any search or discovery check must record where it looked and found nothing.
+6. **Never rebuild arguments by guessing how the user typed them.** Use parsed values (`--min 85` and `--min=85`).
+7. **Launchers keep the tool's exit status.** Save `$?` / `%errorlevel%` before any pause or cleanup, then return it (enforced by `test_harness.TestLauncherExitStatus`).
+8. **Read request bodies before refusing a request**, or clients get a connection reset instead of the HTTP error.
+9. **Test servers write in small chunks (64 KB).** One huge write stalls and resets on Windows loopback.
+10. **Do not write Python or code through shell heredocs.** Escapes (`\n`, `\w`, `\x1b`) get eaten. Use file Edit/Write tools. `tests/run.py` and `pytest.ini` promote `SyntaxWarning` / invalid escapes to errors.
+11. **A passing local run is not enough.** Windows/Linux passing does not cover macOS or real browsers. Push and inspect CI (`.github/workflows/ci.yml`) before saying "done"; report plainly which platforms or checks were not run locally.
+12. **Keep `utils/` standard library only and within module audit boundaries** (`tests/test_source_audit.py` and `tests/test_harness.py`).
 
 ---
 
-## 4. Key Workflows & Command Reference
+## 4. Canonical Commands
 
-### Running the Test Suite
+> **Important:** Always run tests with **`python tests/run.py`** (or `pytest`, `scripts\win\dev-test.ps1`, `scripts/unix/test.sh`). Do **not** run bare `python -m unittest`: it skips `tests/run.py` / `conftest.py` temp isolation, fails `TestSuiteLeavesTheProjectAlone`, and writes `.launchpad-state` to the checkout.
+
+### Testing & Verification
 ```bash
-# Standard unittest (requires zero installed packages, runs anywhere with Python 3)
-python -m unittest discover -s tests -v
+# Fast TDD inner loop (skips slow Playwright/launcher subprocess suites, buffers passing stdout)
+python tests/run.py --fast --quiet
 
-# Run with pytest (inside dev environment)
-pytest tests -v
+# Targeted test filter
+python tests/run.py -k <pattern>
 
-# On Windows via dev-test script
-scripts\win\dev-test.ps1
+# Full suite (same runner CI uses)
+python tests/run.py --quiet
+
+# Flaky-test hunt (CI runs 3x)
+python tests/run.py --repeat 3 --quiet
+
+# Cross-OS persona simulation (mac, mac-intel, linux, linux-arm)
+python tests/run.py --as mac --quiet
+
+# Line + branch coverage of utils/ (requires coverage in .venv / Python)
+python tests/run.py --cov --min 85
+
+# Static AST security audit
+python tests/run.py -k test_source_audit
+
+# Pytest (also isolates state/models/radar/proxies via tests/conftest.py)
+pytest tests -q
 ```
 
-### Running the Source Audit Test
+### Hardware & CLI Diagnostics
 ```bash
-python -m unittest tests/test_source_audit.py -v
-```
-
-### Checking Hardware Profiling
-```bash
-# Print detected hardware to stdout without modifying files
 python utils/hardware.py --print
-
-# Write report to .hardware.env
-python utils/hardware.py
-```
-
-### Running the Setup UI Dev Server
-```bash
-# Start server on localhost port 8765 without launching a browser window
-python utils/model_setup.py --ui --no-browser --port 8765
-
-# On Windows via PowerShell script
-scripts\win\dev-run-ui.ps1 -NoBrowser -Port 8765
-```
-
-### Discovering Models on Hugging Face (CLI)
-```bash
-# Recommend models based on hardware
 python utils/model_setup.py --list
-
-# Search Hugging Face Hub with custom parameters (dry run)
-python utils/model_setup.py --discover --search coder --list
+python utils/model_setup.py --ui --no-browser --port 8765
+python utils/detect_tools.py --json
+python utils/hf_radar.py --history --cli
 ```
 
 ### Environment Variable Overrides
-Useful for testing different hardware configurations:
-- `LP_RAM_MB`: Override detected system RAM in megabytes (e.g. `LP_RAM_MB=16384`).
-- `LP_VRAM_MB`: Override detected GPU VRAM in megabytes (e.g. `LP_VRAM_MB=8192`).
-- `LP_GPU_USABLE`: Force GPU usability evaluation (`1` = true, `0` = false).
-- `MODELS_DIR`: Override the model directory location.
-- `LLAMA_SERVER`: Explicit path to `llama-server` binary.
-- `PORT`: HTTP port for `serve` or `ui_server`.
+- `LP_RAM_MB`, `LP_VRAM_MB`, `LP_GPU_USABLE`: Override detected RAM, VRAM, or GPU usability (`1`/`0`).
+- `MODELS_DIR`, `STATE_FILE`, `LP_RADAR_DIR`: Override storage locations (pinned to temp dirs during tests).
+- `LLAMA_SERVER`, `LLAMA_BENCH`, `PORT`, `EXTRA_ARGS`: Explicit binary paths, server port, and extra flags.
 
 ---
 
-## 5. Development Protocols for Agents
+## 5. Associated Rules & Skills
 
-When implementing changes or fixing issues in this repository:
-
-1. **Check Invariants First**: Before editing any file in `utils/`, verify that your proposed changes do not introduce third-party imports, shell calls, unwhitelisted subprocess commands, or new external network hosts.
-2. **Preserve Compatibility**: Keep CLI flags and environment variables backward-compatible.
-3. **Run AST Audit & Test Suite**:
-   ```bash
-   python -m unittest discover -s tests -v
-   ```
-4. **Inspect Git Status**: Ensure no temporary test files, caches, or unexpected artifacts are left behind.
-
----
-
-## 6. Associated Skills & Rules
-
-Detailed guides are located in the `.agents/` directory:
-- [security-and-audit.md](file:///c:/Users/ks248120/Documents/GitHub/llama-cpp-launchpad/.agents/rules/security-and-audit.md) — Comprehensive AST security and audit specification.
-- [code-style.md](file:///c:/Users/ks248120/Documents/GitHub/llama-cpp-launchpad/.agents/rules/code-style.md) — Coding conventions and styling guidelines.
-- [testing-standards.md](file:///c:/Users/ks248120/Documents/GitHub/llama-cpp-launchpad/.agents/rules/testing-standards.md) — Test architecture and mocking conventions.
-- Skills in `.agents/skills/`:
-  - `audit-codebase`: Step-by-step code audit procedure.
-  - `run-tests`: Test runner runbook.
-  - `manage-catalog`: Catalog formatting and addition workflow.
-  - `hardware-diagnostics`: Hardware profiling and override runbook.
-  - `dev-environment`: Development environment setup and troubleshooting.
+- Rules in `.agents/rules/`:
+  - [code-style.md](.agents/rules/code-style.md) — Python 3.10+ idioms, cross-OS parity, and vanilla UI/CSP conventions.
+  - [security-and-audit.md](.agents/rules/security-and-audit.md) — Complete specification of `tests/test_source_audit.py`.
+  - [testing-standards.md](.agents/rules/testing-standards.md) — Runner usage, test doubles, isolation, and TDD standards.
+- Skills in `.agents/skills/` and `.claude/skills/`:
+  - `.claude/skills/test-first` and `.claude/skills/pre-push` — Red-Green-Refactor workflow and pre-push matrix.
+  - `.agents/skills/audit-codebase`, `run-tests`, `manage-catalog`, `hardware-diagnostics`, `dev-environment`, `hf-radar`, `lessons-learnt`.

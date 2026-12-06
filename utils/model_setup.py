@@ -164,6 +164,7 @@ def state_update(mapping: dict) -> None:
         lines = []
     cleaned = {k: str(v).replace("\n", "").replace("\r", "") for k, v in mapping.items()}
     lines = [ln for ln in lines if ln.partition("=")[0] not in cleaned] + [f"{k}={v}" for k, v in cleaned.items()]
+    path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
     tmp.write_text("\n".join(lines) + "\n", encoding="utf-8")
     for _ in range(10):

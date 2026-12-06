@@ -124,6 +124,12 @@ class TestPage(UiBase):
         self.assertNotRegex(text, r"@import|url\(\s*[\"']?https?:")
         self.assertEqual(re.findall(r"fetch\(([^,)]*)", text), ["path"])        # one place talks to the server
 
+    def test_subpages_load_nothing_from_elsewhere(self):
+        for folder in ("tasks", "translation"):
+            text = (HERE.parent / "ui" / folder / "index.html").read_text(encoding="utf-8")
+            self.assertNotRegex(text, r'(src|href)\s*=\s*"https?://', folder)
+            self.assertNotRegex(text, r"@import|url\(\s*[\"']?https?:", folder)
+
     def test_page_has_the_installed_tools_view(self):
         text = ui_server.PAGE.read_text(encoding="utf-8")
         for needle in ('id="v-tools"', 'id="tools-btn"', 'id="tools-list"', 'id="tools-recheck"', "/api/tools"):
@@ -171,6 +177,23 @@ class TestPageScript(unittest.TestCase):
             with self.subTest(r["name"]):
                 self.assertTrue(r["ok"], r["detail"])
         self.assertEqual(done.returncode, 0, done.stderr)
+
+    def test_tasks_and_translation_scripts_are_valid_javascript(self):
+        for folder in ("tasks", "translation"):
+            text = (HERE.parent / "ui" / folder / "index.html").read_text(encoding="utf-8")
+            script = text[text.index("<script>") + 8:text.index("</script>")]
+            done = subprocess.run(["node", "--check", "-"], input=script, capture_output=True, text=True, encoding="utf-8", timeout=30)
+            self.assertEqual(done.returncode, 0, f"{folder}: {done.stderr}")
+
+    def test_tasks_and_translation_scenarios(self):
+        done = subprocess.run(["node", str(HERE / "subpages_harness.js"), str(HERE.parent / "ui")],
+                              capture_output=True, text=True, encoding="utf-8", timeout=120)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        results = [json.loads(line) for line in done.stdout.splitlines() if line.startswith("{")]
+        self.assertGreaterEqual(len(results), 8, done.stdout + done.stderr)
+        for r in results:
+            with self.subTest(r["name"]):
+                self.assertTrue(r["ok"], r["detail"])
 
 
 class TestGuards(UiBase):

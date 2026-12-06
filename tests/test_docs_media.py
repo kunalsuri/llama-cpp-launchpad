@@ -2,7 +2,7 @@
 
 Its job is to show the real program, so most of these tests are about refusing to publish anything else: the test
 suite's fake llama-server, a run without machine details, a sped-up clip that does not say it was sped up.
-The ffmpeg command lines are checked as lists (never a shell string; CLAUDE.md rule 6 and the source audit).
+The ffmpeg command lines are checked as lists (never a shell string; AGENTS.md rule 6 and the source audit).
 """
 import json
 import shutil

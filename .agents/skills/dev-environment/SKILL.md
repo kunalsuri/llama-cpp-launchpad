@@ -5,7 +5,7 @@ description: >-
   Python virtual environments, audit dependencies against requirements.txt, or run the
   local setup UI dev server.
 license: MIT
-compatibility: Python 3.9+ (Windows, macOS, Linux)
+compatibility: Python 3.10+ (Windows, macOS, Linux)
 metadata:
   standard: agentskills.io
 ---

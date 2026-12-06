@@ -32,7 +32,7 @@ make them again.
 
 ## For contributors
 
-- The rules for code in this project are in [CLAUDE.md](../CLAUDE.md) and the test workflow in
+- The rules for code in this project are in [AGENTS.md](../AGENTS.md) (referenced by [CLAUDE.md](../CLAUDE.md)) and the test workflow in
   [tests/README.md](../tests/README.md).
 
 ### Writing these pages

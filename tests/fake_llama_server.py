@@ -71,7 +71,7 @@ def main():
         def do_POST(self):
             # /v1/chat/completions, not streamed: answers "[model file] prompt", with llama-server's timings object.
             length = int(self.headers.get("Content-Length") or 0)
-            body = json.loads(self.rfile.read(length) or b"{}")          # read before answering (CLAUDE.md rule 8)
+            body = json.loads(self.rfile.read(length) or b"{}")          # read before answering (AGENTS.md rule 8)
             if self.path != "/v1/chat/completions":
                 return self.answer(404, {"error": "not found"})
             prompt = (body.get("messages") or [{}])[-1].get("content", "")
@@ -90,7 +90,7 @@ def main():
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
-            for i in range(0, len(data), 65536):            # small writes (CLAUDE.md rule 9)
+            for i in range(0, len(data), 65536):            # small writes (AGENTS.md rule 9)
                 self.wfile.write(data[i:i + 65536])
 
     class Server(ThreadingHTTPServer):
