@@ -23,9 +23,10 @@ ALLOWED_IMPORTS = {"__future__", "argparse", "csv", "ctypes", "datetime", "io", 
                    "hashlib", "tarfile", "zipfile",  # llama_install.py: SHA-256 check, unpacking release archives
                    "struct",                         # gguf.py: decoding a model file's binary header
                    "statistics",                     # compare.py: mean speed over the prompts
+                   "ipaddress",                      # guard.py: is a socket's address this computer only?
                    "hardware", "hf_discover", "ui_server", "detect_tools", "hf_radar", "model_setup",
                    "chat_server", "llama_install", "gguf", "local_models", "compare", "router",
-                   "clients"}      # local modules
+                   "clients", "guard"}      # local modules
 LOCAL_MODULES = {p.stem for p in SOURCES}
 # 127.0.0.1 = the setup page itself (ui_server.py); api.github.com = the llama.cpp release listing (llama_install.py)
 ALLOWED_HOSTS = {"huggingface.co", "github.com", "api.github.com", "127.0.0.1"}
@@ -204,6 +205,23 @@ class TestSourceAudit(unittest.TestCase):
         self.assertEqual([getattr(n, "module", None) for n in imports], ["__future__"])
         calls = {n.func.id for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)}
         self.assertLessEqual(calls, {"which", "len"}, "only the which() it is given, to say whether aider was found")
+
+    def test_guard_runs_nothing_writes_only_its_log_and_talks_only_to_localhost(self):
+        """guard.py watches llama-server. It starts no program (which() and run() are handed to it), asks only for
+        the OS's socket tools, writes one file (its log, opened for appending), reads the model file through
+        gguf.py, and its proxy connects only to llama-server on 127.0.0.1."""
+        text = (UTILS / "guard.py").read_text(encoding="utf-8")
+        self.assertNotRegex(text, r"(import subprocess|subprocess\.|urllib|run_cmd|os\.system|shutil|unlink|os\.remove|rmdir)")
+        tools = re.search(r"for name in \((.*)\):", text)
+        self.assertIsNotNone(tools, "the one loop that picks the socket tool")
+        self.assertEqual(set(re.findall(r'"([a-z]+)"', tools.group(1))), {"lsof", "ss", "netstat"},
+                         "the socket tools (OS names are capitalised)")
+        self.assertEqual(re.findall(r"which\((\w+)\)", text), ["name"], "which() only for those tools")
+        self.assertEqual(re.findall(r"\bopen\(([^)]*)\)", text), ['self.log_file, "a", encoding="utf-8"'])
+        self.assertNotRegex(text, r"(write_text|write_bytes|os\.replace)")
+        self.assertEqual(re.findall(r"HTTPConnection\(([^,]*)", text), ['"127.0.0.1"'])
+        self.assertEqual(set(re.findall(r'_Server\(\("([^"]+)"', text)), {"127.0.0.1"}, "the proxy listens on localhost only")
+        self.assertNotRegex(text, r"(getpass|gethostname|getlogin|node\(\)|platform\.(node|uname)|os\.environ\.copy|getnode)")
 
     def test_router_writes_only_its_preset_file(self):
         """router.py writes one file, the preset INI it is given, through a temporary file next to it."""
