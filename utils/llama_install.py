@@ -479,7 +479,7 @@ def extract(archive: Path, dest: Path) -> None:
                     shutil.copyfileobj(src, out)
                 mode = (info.external_attr >> 16) & 0o777
                 if os.name != "nt":
-                    os.chmod(target, mode or 0o755)
+                    os.chmod(target, (mode & 0o755) or 0o755)     # never writable by group or others
         return
     with tarfile.open(archive, "r:gz") as tf:
         members = [m for m in tf.getmembers() if not m.isdir()]
@@ -500,7 +500,7 @@ def extract(archive: Path, dest: Path) -> None:
             with tf.extractfile(m) as src, open(target, "wb") as out:
                 shutil.copyfileobj(src, out)
             if os.name != "nt":
-                os.chmod(target, (m.mode & 0o777) or 0o644)
+                os.chmod(target, (m.mode & 0o755) or 0o644)
         for rel, linkname in links:                         # same-folder links (libllama.so.0 -> libllama.so.0.0.1)
             target = _inside(dest, dest.joinpath(*rel.parts))
             source = target.parent / linkname

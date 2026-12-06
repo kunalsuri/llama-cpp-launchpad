@@ -724,6 +724,8 @@ class App:
                   app's .part file), so it is labelled as such. Only when curl is on PATH; Windows needs curl.exe,
                   because `curl` in Windows PowerShell 5 is an alias of Invoke-WebRequest and rejects -L / -o."""
         system, repo, files = self.probe.system, offer["repo"], offer["files"]
+        if not all(self.ms.hf_name_ok(repo, f) for f, _ in files):      # a name like x$(cmd) never reaches a shell
+            return []
         # A split model is resumed whole. A download started in a terminal is only known by its first shard (and
         # the whole size), so a shard name alone also means "split": never --file one shard, never curl one shard.
         single = len(files) == 1 and not SHARD.search(files[0][0])

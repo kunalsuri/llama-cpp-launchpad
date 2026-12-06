@@ -666,6 +666,13 @@ class TestOsAwareHelp(UiBase):
             self.assertNotIn("python3", " ".join(c["cmd"] for c in cmds.values()))
             self.assertNotIn("-C -", cmds["manual"]["cmd"], "curl cannot resume the app's .part file: do not claim it")
 
+    def test_no_terminal_command_is_built_from_a_name_a_shell_would_run(self):
+        """Security: a hostile Hugging Face name like x$(cmd) must not become a command the user pastes."""
+        self.use("Linux", {"curl": "/usr/bin/curl"})
+        for repo, f in (("evil/x$(touch pwned)", "m.gguf"), ("o/r", 'm".gguf'), ("o/r", "m`id`.gguf")):
+            offer = {"repo": repo, "files": [(f, 10)], "size": 10, "name": "m"}
+            self.assertEqual(self.app.download_commands(offer), [], repo + " " + f)
+
     def test_manual_download_lands_exactly_where_the_app_looks_for_the_model(self):
         top = self.get_json("/api/recommend?use=chat")["models"][0]
         offer = self.app.offered[top["id"]]

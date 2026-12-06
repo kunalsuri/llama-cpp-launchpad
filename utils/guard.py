@@ -384,7 +384,8 @@ class Guard:
             self.events.append(event)
             self.counts[severity] += 1
             try:
-                with open(self.log_file, "ab+") as f:
+                flags = os.O_RDWR | os.O_CREAT | os.O_APPEND | getattr(os, "O_BINARY", 0)
+                with os.fdopen(os.open(self.log_file, flags, 0o600), "ab+") as f:     # a new log: owner only
                     _lock(f, True)
                     try:
                         f.seek(0, os.SEEK_END)
@@ -575,7 +576,7 @@ def _proxy_handler(proxy: AuditProxy):
                     if size == 0:
                         self.rfile.readline()
                         return bytes(body), True
-                    if len(body) + size > MAX_BODY:
+                    if size < 0 or len(body) + size > MAX_BODY:     # -1 would be read(-1): everything, no limit
                         return b"", False
                     body += self.rfile.read(size)
                     self.rfile.readline()

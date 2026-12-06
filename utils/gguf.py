@@ -85,7 +85,12 @@ class _Reader:
         return self.read(n).decode("utf-8", errors="replace")
 
 
-def _value(r: _Reader, vtype: int):
+MAX_NESTING = 4         # arrays of arrays: real files use none; a damaged one must not exhaust the stack
+
+
+def _value(r: _Reader, vtype: int, depth: int = 0):
+    if depth > MAX_NESTING:
+        raise GGUFError(f"arrays nested more than {MAX_NESTING} deep (the header is damaged)")
     if vtype in _SCALARS:
         return r.unpack(*_SCALARS[vtype])
     if vtype == _STRING:
@@ -96,7 +101,7 @@ def _value(r: _Reader, vtype: int):
         if etype in _SCALARS and not keep:                   # e.g. token scores: skip without decoding
             r.skip(_SCALARS[etype][1] * count)
             return None
-        items = [_value(r, etype) for _ in range(count)]     # strings (vocabularies) must be read one by one
+        items = [_value(r, etype, depth + 1) for _ in range(count)]     # strings (vocabularies) must be read one by one
         return items if keep else None
     raise GGUFError(f"unknown value type {vtype} in the header")
 

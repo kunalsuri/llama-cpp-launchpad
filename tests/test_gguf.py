@@ -100,6 +100,15 @@ class TestReadHeader(unittest.TestCase):
                 gguf.read_header(io.BytesIO(blob))
             self.assertIn(want, str(cm.exception))
 
+    def test_arrays_nested_too_deep_are_refused_not_a_crash(self):
+        """Security: arrays of arrays recursed without limit; a small file raised RecursionError, which no caller catches."""
+        key = struct.pack("<Q", 1) + b"k"
+        value = struct.pack("<I", 9) + struct.pack("<IQ", 9, 1) * 5000 + struct.pack("<IQ", 4, 0)
+        blob = b"GGUF" + struct.pack("<IQQ", 3, 0, 1) + key + value
+        with self.assertRaises(gguf.GGUFError) as cm:
+            gguf.read_header(io.BytesIO(blob))
+        self.assertIn("nested", str(cm.exception))
+
     def test_a_huge_length_is_refused_without_allocating_it(self):
         # first key's length claims 2**62 bytes: must fail cleanly, not try to read (or allocate) that much
         blob = b"GGUF" + struct.pack("<IQQ", 3, 0, 1) + struct.pack("<Q", 2 ** 62)

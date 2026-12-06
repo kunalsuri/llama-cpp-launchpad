@@ -148,12 +148,12 @@ class TestPlan(unittest.TestCase):
             self.assertFalse(li.redirect_ok(bad), bad)
 
 
-def tar_bytes(top, files, links=()):
+def tar_bytes(top, files, links=(), mode=0o755):
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w:gz") as tf:
         for name, data in files.items():
             info = tarfile.TarInfo(f"{top}/{name}" if top else name)
-            info.size, info.mode = len(data), 0o755
+            info.size, info.mode = len(data), mode
             tf.addfile(info, io.BytesIO(data))
         for name, target in links:
             info = tarfile.TarInfo(f"{top}/{name}" if top else name)
@@ -354,6 +354,15 @@ class TestInstall(InstallBase):
         self.assertTrue(added)
         self.assertTrue(all(p == "bin" or p.startswith("bin" + os.sep) for p in added), added)
         self.assertEqual((self.project / "models" / "keep.gguf").read_bytes(), b"model")
+
+    def test_installed_files_are_never_writable_by_other_users(self):
+        """Security: archive modes were applied as given, so a 0777 llama-server could be changed by any local user.
+        (Windows has no group/other mode bits: there only the install itself is checked.)"""
+        self.serve("llama-b7777-bin-ubuntu-x64.tar.gz", tar_bytes("llama-b7777", {"llama-server": b"FAKE-OK"}, mode=0o777))
+        self.inst.start()
+        self.assertEqual(self.wait("done", "failed")["state"], "done")
+        if os.name != "nt":
+            self.assertEqual((self.bin / "llama-server").stat().st_mode & 0o022, 0)
 
     def test_a_checksum_mismatch_installs_nothing(self):
         self.serve("llama-b7777-bin-ubuntu-x64.tar.gz", tar_bytes("llama-b7777", {"llama-server": b"FAKE-OK"}),

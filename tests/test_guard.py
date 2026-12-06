@@ -7,6 +7,7 @@ streamed (SSE) replies, so what OpenCode would see and what the guard records ar
 """
 import http.client
 import json
+import os
 import sys
 import tempfile
 import threading
@@ -254,6 +255,14 @@ class GuardBase(unittest.TestCase):
 
 
 class TestGuard(GuardBase):
+    def test_the_log_is_readable_only_by_its_owner(self):
+        """Security: the log records agent activity; other local users must not read or edit it.
+        (Windows has no group/other mode bits: there the log is only checked to be written.)"""
+        self.g.record("info", "test", "hello")
+        self.assertIn(b"hello", self.log.read_bytes())
+        if os.name != "nt":
+            self.assertEqual(self.log.stat().st_mode & 0o077, 0, oct(self.log.stat().st_mode))
+
     def test_a_connection_off_this_computer_is_an_alert_once(self):
         snap = self.g.check_network(PID)
         self.assertEqual(len(snap["connections"]), 5)
@@ -507,6 +516,15 @@ class TestAuditProxy(GuardBase):
         self.assertIn(b'"Hel"', body)
         self.assertTrue(body.rstrip().endswith(b"data: [DONE]"))
         self.assertEqual(self.wait_activity()["chars"], 5)
+
+    def test_a_negative_chunk_size_is_refused_not_read_to_the_end(self):
+        """Security: a chunk size of -1 became rfile.read(-1), which reads until the client hangs up, with no limit."""
+        import socket
+        with socket.create_connection(("127.0.0.1", self.port), timeout=5) as s:
+            s.sendall(f"POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1:{self.port}\r\n"
+                      "Transfer-Encoding: chunked\r\n\r\n-1\r\nxxxx".encode())
+            reply = s.recv(200)
+        self.assertIn(b" 413 ", reply.split(b"\r\n")[0], reply)
 
     def test_get_requests_are_passed_on(self):
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
