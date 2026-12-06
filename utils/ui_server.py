@@ -282,6 +282,7 @@ class App:
                     self.guard.clear_model("All my models is running: the chat templates of those model files were "
                                            "not checked. Start one model on its own to check its template.")
                 proxy = guard.AuditProxy(self.guard, c["port"])
+                proxy.upstream_key = self.chat.api_key        # llama-server's per-run --api-key ("" when none)
                 if proxy.start(c["port"] + 1 if c["port"] < 65535 else 0):
                     self.guard_proxy = proxy
                     self.guard.record("info", "session", f"Guarded address for agents: http://127.0.0.1:{proxy.port}/v1")
@@ -290,6 +291,17 @@ class App:
                                                          "not checked. Stop other programs and start the chat again.")
             if pid is not None:
                 self.guard.check_network(pid)
+
+    def chat_view(self) -> dict:
+        """The chat's status for the page. With a per-run --api-key, llama-server's own port refuses requests without
+        the key, so "Open the chat" links to the guarded address, which adds it (security audit item A)."""
+        c = self.chat.status()
+        if c.get("state") == "running" and self.chat.api_key:
+            if self.guard_proxy is None or self.guard_pid != c.get("pid"):     # not yet, or a previous run's
+                self.guard_tick()
+            if self.guard_proxy is not None:
+                c["url"] = f"http://127.0.0.1:{self.guard_proxy.port}/"
+        return c
 
     def guard_status(self) -> dict:
         c = self.chat.status()
@@ -320,7 +332,7 @@ class App:
             "installed": ms.state_get("installed"),
             "os": os_name(self.probe.system),
             "serve_cmd": serve_cmd(self.probe.system),
-            "chat": self.chat.status(),
+            "chat": self.chat_view(),
         }
 
     # --- Start chatting ------------------------------------------------------------------------------
@@ -483,7 +495,7 @@ class App:
 
     def chat_status(self, mid=None, preset=None, ctx=None, spec=None, think=None) -> dict:
         """spec / think: None = not given, so a remembered choice (or off) is used; otherwise what the page shows."""
-        out = {"chat": self.chat.status()}
+        out = {"chat": self.chat_view()}
         if mid:
             found, _ = self._chat_model(mid)
             if found:

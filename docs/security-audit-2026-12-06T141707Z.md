@@ -14,7 +14,9 @@ dependencies were found.
 
 - **Fixed in this change: 9 issues.** Each of the 8 runtime fixes has a test that failed first. The CI fix was checked
   by re-running zizmor.
-- **Open: 9 issues.** They need design decisions. The two most important are an unauthenticated llama-server port
+- **Second pass:** all 9 open issues (A–I) were then worked on. 7 are fixed, 1 is partly done (B), and 1 is fixed
+  for the setup page only (A). See [Second pass](#second-pass-items-ai-same-day).
+- **First pass, open: 9 issues.** They needed design decisions. The two most important are an unauthenticated llama-server port
   and a guard that only reports after the fact. Both matter most once MCP arrives.
 
 ## Fixed
@@ -33,7 +35,23 @@ dependencies were found.
 
 (Rows 1–8 are runtime fixes. Row 9 is CI hardening.)
 
-## Open: recommended next
+## Second pass: items A–I (same day)
+
+All nine open items below were then worked on. Each code change has a test that failed first.
+
+| # | Status | What was done | Limits |
+|---|--------|---------------|--------|
+| A | Fixed (setup page) | When the setup page starts llama-server, it gets a random `--api-key` for each run (only if its `--help` lists the flag). The key never appears in the commands or logs the page shows. The guard sends the key upstream. **Open the chat** and the client snippets use the guarded address. The direct port now refuses `/v1` requests that lack the key. | `serve.sh` and `serve.ps1` (llama-server started from a terminal) still start it without a key. The tasks and translation pages depend on that. Open WebUI in Docker cannot use the guarded address, and `clients.py` says so. |
+| B | Partly done | `LP_GUARD_MODE=block`: a tool call that breaks an alert-level rule is replaced by an assistant message and logged as "blocked". A reply too long to check is refused. The guard page shows the mode. | The default is still `log`. "Ask the user first" is not built. Its design is in [guides/security.md](guides/security.md). |
+| C | Fixed | Rule spans are bounded, and text is scanned in overlapping 4000-character windows. A 2 MB hostile line scans in about the same time as harmless text. | The rules are still regexes: hints, not a barrier (this is documented). |
+| D | Fixed (docs + one bug) | An unreadable last line stays reported as broken, and new entries start on a fresh line. The docs say what the chain cannot detect. | No HMAC key was added (this is documented). |
+| E | Fixed | `EXTRA_ARGS` is checked against an allowlist of about 380 flags. The list is the same in `chat_server.py`, `serve.sh` and `serve.ps1`, and a test keeps the three in step. `LP_ALLOW_ANY_ARGS=1` turns the allowlist off. The download refusal and the `--host` rule always apply. More URL-download flags are now refused. | Nobody ran `serve.ps1` itself on Windows. CI runs the Python side. |
+| F | Fixed | `/api/more`, `/api/llama` and `/api/radar?sync=1` need the page token. | — |
+| G | Fixed | The setup and guard pages use `script-src 'nonce-…'`, with a new nonce per response. All other responses get `script-src 'none'`. | `style-src 'unsafe-inline'` is kept on purpose. The tasks and translation pages are served by llama-server, which sets its own headers. |
+| H | Fixed | A release installed without a published checksum shows a visible warning on the setup page and in the install log. | It is a warning, not a refusal (as chosen). |
+| I | Fixed | Every `.bat` sets `NoDefaultCurrentDirectoryInExePath=1` and uses `where $PATH:…`. | Checked by the Windows CI job only, not run by hand. |
+
+## Open: recommended next (first pass; see the second pass above)
 
 | # | Sev | Where | Problem | Suggested fix |
 |---|-----|-------|---------|---------------|
@@ -51,6 +69,10 @@ Minor items, not fixed: `.hardware.env` escaping is incomplete. Nothing sources 
 router `.tmp` files use predictable names in shared folders. Exception text is returned to the setup page.
 
 ## Method
+
+- **Second pass:** Opus split the work into 4 file-disjoint groups (A+E, B+C+D, F+G, H+I). 4 Sonnet agents each
+  worked in their own git worktree. Opus reviewed each diff, merged the four branches, and wrote the A integration in
+  `ui_server.py`: the key goes to the guard, and the chat link uses the guarded address.
 
 - **Planning, checking and fixes:** Claude Opus (the main session). **Scanning:** 4 parallel Claude Sonnet
   sub-agents, one per trust boundary, all read-only (UI server and pages; guard and chat server; downloads, installer

@@ -75,6 +75,9 @@ def main():
             body = json.loads(self.rfile.read(length) or b"{}")          # read before answering (AGENTS.md rule 8)
             if self.path != "/v1/chat/completions":
                 return self.answer(404, {"error": "not found"})
+            key = arg("--api-key")                                      # like llama-server: /v1 needs the key
+            if key and self.headers.get("Authorization") != f"Bearer {key}":
+                return self.answer(401, {"error": {"code": 401, "message": "Invalid API Key"}})
             prompt = (body.get("messages") or [{}])[-1].get("content", "")
             delay = float(os.environ.get("FAKE_LLAMA_REPLY_S", "0"))
             if delay:

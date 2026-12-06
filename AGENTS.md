@@ -140,6 +140,8 @@ python utils/hf_radar.py --history --cli
 - `LLAMA_SERVER`, `LLAMA_BENCH`, `PORT`, `EXTRA_ARGS`: Explicit binary paths, server port, and extra flags.
 - `LP_ALLOW_LAN`: `1` allows a non-loopback `--host` in `EXTRA_ARGS` (refused otherwise, as are llama-server's own download flags).
 - `LP_GUARD_LOG`: The guard's log file (pinned to a temp dir during tests).
+- `LP_ALLOW_ANY_ARGS`: `1` turns off the `EXTRA_ARGS` allowlist (download flags and the `--host` rule still apply).
+- `LP_GUARD_MODE`: `log` (default) or `block`: block tool calls that match an alert-level guard rule.
 
 ---
 

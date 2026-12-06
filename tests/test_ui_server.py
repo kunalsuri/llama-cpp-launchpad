@@ -840,7 +840,8 @@ class TestChatApi(UiBase):
         status, body = self.post("/api/chat/start", {"id": self.top["id"]})
         self.assertEqual(status, 202, body)
         s = self.wait_chat("running")
-        self.assertEqual(s["url"], f"http://127.0.0.1:{self.chat_port}/")
+        self.addCleanup(self.app.close)                 # the chat link opened the guarded address (audit item A)
+        self.assertEqual(s["url"], f"http://127.0.0.1:{self.app.guard_proxy.port}/", "llama-server has a key")
         self.assertEqual(s["model"], self.top["title"])
         self.assertEqual(self.get_json("/api/state")["chat"]["state"], "running")
         status, body = self.post("/api/chat/stop", {})
@@ -1125,6 +1126,22 @@ class TestChatApi(UiBase):
         s = self.wait_chat("running")
         self.app.guard_tick()               # the page server runs this every few seconds; tests call it directly
         return s
+
+    def test_with_a_server_key_only_the_guarded_address_answers_and_the_chat_link_uses_it(self):
+        """Security (audit item A): llama-server gets a per-run --api-key. Programs and the "Open the chat" link go
+        through the guarded address, which adds the key; the direct port refuses requests without it."""
+        self.start_and_guard()
+        self.assertTrue(self.app.chat.api_key, "the fake's --help lists --api-key, so a key is used")
+        port = self.app.guard_proxy.port
+        body = json.dumps({"model": "m", "messages": [{"role": "user", "content": "hi"}]}).encode()
+        for target, want in ((port, 200), (self.chat_port, 401)):
+            conn = http.client.HTTPConnection("127.0.0.1", target, timeout=10)
+            conn.request("POST", "/v1/chat/completions", body=body, headers={
+                "Content-Type": "application/json", "Authorization": "Bearer sk-local", "Host": f"127.0.0.1:{target}"})
+            self.assertEqual(conn.getresponse().status, want, target)
+            conn.close()
+        self.assertEqual(self.get_json("/api/chat")["chat"]["url"], f"http://127.0.0.1:{port}/")
+        self.assertNotIn(self.app.chat.api_key, json.dumps(self.get_json("/api/state")))
 
     def test_the_guard_watches_the_running_chat_and_closes_when_it_stops(self):
         s = self.start_and_guard()
