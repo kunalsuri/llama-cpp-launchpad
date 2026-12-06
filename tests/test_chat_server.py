@@ -544,10 +544,43 @@ class TestApiKey(Base):
             chat_server.http_post_json(port, "/v1/chat/completions", {})
         self.assertEqual(seen[1:], ["Bearer secret", "Bearer secret"])
 
-    def test_a_user_set_api_key_in_extra_args_is_refused_unless_any_args_is_on(self):
+    def test_a_user_set_api_key_in_extra_args_is_refused(self):
         self.env["EXTRA_ARGS"] = "--api-key mine"
         self.assertIn("--api-key", self.cs.refusal())
-        self.assertIn("LP_ALLOW_ANY_ARGS=1", self.cs.refusal())
+
+    def test_the_launcher_owns_the_key_so_a_user_key_is_refused_even_with_any_args_on(self):
+        for extra in ("--api-key mine", "--api-key=mine", "--api_key mine", "--api-key-file /k.txt"):
+            with self.subTest(extra=extra):
+                self.env.update({"EXTRA_ARGS": extra, "LP_ALLOW_ANY_ARGS": "1"})
+                why = self.cs.refusal()
+                self.assertIn("--api-key", why)
+                self.assertIn("launcher", why)
+                code, body = self.cs.start(self.model, "My Model")
+                self.assertEqual(code, 409, body)
+                self.assertTrue(body.get("refused"), body)
+                self.assertEqual(self.cs.api_key, "")
+
+    def test_a_user_key_is_left_alone_on_a_build_that_gets_no_launcher_key(self):
+        # chat_server only: the serve scripts add no key, so unsafe_extra (shared with them) stays unchanged.
+        self.env.update({"EXTRA_ARGS": "--api-key mine", "LP_ALLOW_ANY_ARGS": "1"})
+        cs = chat_server.ChatServer(find_server=lambda: list(SERVER), environ=self.env, system=self.system,
+                                    which=lambda n: "", run=lambda a, timeout=20: "", help=lambda argv: OLD_HELP)
+        self.assertEqual(cs.refusal(), "")
+
+    def test_an_old_watcher_cannot_clear_the_key_of_a_replacement_run(self):
+        self.started()
+        old_proc = self.cs.proc
+        self.cs.stop()
+        argv, _ = self.started()
+        new_key = argv[argv.index("--api-key") + 1]
+        port = self.cs.job["port"]
+        self.assertEqual(chat_server.KEYS.get(port), new_key)
+        self.cs._drop_key(port, old_proc)          # the old watcher wakes up late, holding the old process
+        self.assertEqual(self.cs.api_key, new_key)
+        self.assertEqual(chat_server.KEYS.get(port), new_key)
+        self.cs._drop_key(port, self.cs.proc)      # the current run's own cleanup still works
+        self.assertEqual(self.cs.api_key, "")
+        self.assertNotIn(port, chat_server.KEYS)
 
 
 class TestLifecycle(Base):

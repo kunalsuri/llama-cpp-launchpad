@@ -21,6 +21,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "utils"))
 sys.path.insert(0, str(HERE))
+import guard  # noqa: E402
 import model_setup as ms  # noqa: E402
 import test_hf_discover as thd  # noqa: E402  (module import: its test classes are not collected twice)
 import test_model_setup as tms  # noqa: E402
@@ -1170,6 +1171,31 @@ class TestChatApi(UiBase):
         rows = {r["id"]: r for r in self.get_json("/api/clients")["clients"]}
         self.assertIn(f"http://127.0.0.1:{self.app.guard_proxy.port}/v1", rows["opencode"]["text"])
 
+    def test_with_a_key_and_no_guarded_port_the_chat_has_no_usable_address_and_says_why(self):
+        """The direct address needs llama-server's hidden key, so it must not be offered when the guarded address
+        could not be opened: no url, a reason with the way out, and no client snippet pointing at the direct port."""
+        self.addCleanup(self.app.close)
+        self.download()
+        with unittest.mock.patch.object(guard.AuditProxy, "start", return_value=False):
+            self.assertEqual(self.post("/api/chat/start", {"id": self.top["id"]})[0], 202)
+            self.wait_chat("running")
+            c = self.get_json("/api/state")["chat"]
+            self.assertTrue(self.app.chat.api_key)
+            self.assertIsNone(c["url"])
+            self.assertIn("start the chat again", c["guard_error"])
+            self.assertIn("Stop other programs", c["guard_error"])
+            self.assertIsNone(self.get_json("/api/chat")["chat"]["url"])
+            d = self.get_json("/api/clients")
+            self.assertNotIn("clients", d)
+            self.assertIn("start the chat again", d["error"])
+        self.post("/api/chat/stop", {})                      # the way out: stop, then start again
+        self.app.guard_tick()
+        self.assertEqual(self.post("/api/chat/start", {"id": self.top["id"]})[0], 202)
+        self.wait_chat("running")
+        c = self.get_json("/api/state")["chat"]
+        self.assertEqual(c["url"], f"http://127.0.0.1:{self.app.guard_proxy.port}/")
+        self.assertNotIn("guard_error", c)
+
     def test_opencode_settings_asked_for_before_the_next_guard_round_still_use_the_guard(self):
         """A small model can be running before the watch thread's next round: the page asks for the settings at
         once, so they must not point OpenCode straight at llama-server."""
@@ -1257,6 +1283,17 @@ class TestChatApi(UiBase):
         shown = self.app.chat.shown(["--mmproj", str(proj)])      # quoted for the pinned OS, as the page shows it
         self.assertIn(shown, p["cmd"])
         self.assertTrue(all(shown in x["cmd"] for x in p["presets"] if x["available"]))
+
+    def test_the_projector_lookup_needs_the_page_token_and_has_no_side_effect_without_it(self):
+        """GET /api/vision can ask Hugging Face and write the discovery cache, so a web page's <img src> must not."""
+        self.download()
+        seen = self.hub_with_projector()
+        path = "/api/vision?id=" + urllib.parse.quote(self.top["id"])
+        self.assertEqual(self.call("GET", path)[0], 403)
+        self.assertEqual(self.call("GET", path, headers={"X-LP-Token": "wrong"})[0], 403)
+        self.assertEqual(seen, [], "the Hub was not asked")
+        self.assertEqual(self.vision()["available"], {"file": "mmproj-model-f16.gguf", "size": 7})
+        self.assertEqual(len(seen), 1)
 
     def test_a_projector_this_llama_server_cannot_load_is_not_passed(self):
         self.download()

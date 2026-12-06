@@ -173,6 +173,11 @@ def shown_path(path: Path) -> str:
         return str(path)
 
 
+NO_GUARD_ADDRESS = ("The guarded address could not be opened (no free port), and llama-server's own address needs a "
+                    "password that is not shown, so nothing can connect yet. Stop other programs that use ports "
+                    "near it, then start the chat again.")
+
+
 class App:
     """Everything the page can ask for. `ms` is the model_setup module (passed in, so there is one copy of it)."""
 
@@ -301,6 +306,8 @@ class App:
                 self.guard_tick()
             if self.guard_proxy is not None:
                 c["url"] = f"http://127.0.0.1:{self.guard_proxy.port}/"
+            else:                                       # the direct address needs the hidden key: do not offer it
+                c["url"], c["guard_error"] = None, NO_GUARD_ADDRESS
         return c
 
     def guard_status(self) -> dict:
@@ -524,6 +531,8 @@ class App:
         if c.get("pid") != self.guard_pid:  # running before the watch thread's next round: guard it now
             self.guard_tick()
         guarded = self.guard_proxy.port if self.guard_proxy is not None else 0
+        if not guarded and self.chat.api_key:
+            return {"error": NO_GUARD_ADDRESS}
         return {"clients": clients.snippets(c["port"], names, self.probe.system, self.probe.which, guarded=guarded)}
 
     def chat_start(self, body: dict):
@@ -1002,7 +1011,7 @@ def make_handler(app: App):
                     return self.reply(500, {"error": "ui/guard/index.html is missing"})
             # GETs that ask the network or write caches are not safe to leave open: a web page can fire a GET with
             # <img src>. They need the page token (which only a script that read /api/state has), like a POST.
-            if (url.path in ("/api/more", "/api/llama") or (url.path == "/api/radar" and (q.get("sync") or ["0"])[0] == "1")) \
+            if (url.path in ("/api/more", "/api/llama", "/api/vision") or (url.path == "/api/radar" and (q.get("sync") or ["0"])[0] == "1")) \
                     and not secrets.compare_digest(self.headers.get("X-LP-Token") or "", app.token):
                 return self.reply(403, {"error": "forbidden"})
             if url.path == "/api/guard":

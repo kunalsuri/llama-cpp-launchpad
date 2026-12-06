@@ -1143,6 +1143,22 @@ const scenarios = {
     if (!p.button("chat-box", "Start chatting")) return "cannot start again after stopping";
   },
 
+  async "a running chat with no guarded address shows why instead of an Open the chat link"() {
+    const why = "The guarded address could not be opened. Stop other programs that use ports near it, then start the chat again.";
+    const NOGUARD = { ...RUNNING, url: null, guard_error: why };
+    const p = makePage({ routes: chatRoutes({ chats: [IDLE_CHAT, NOGUARD, NOGUARD, NOGUARD] }) });
+    await p.start();
+    await p.advance(1000);
+    p.button("done-next", "Start chatting").click(); await p.settle();
+    await p.advance(3000);
+    const box = p.el("chat-box");
+    if (!/running|loaded/i.test(p.text("chat-box"))) return "never showed running: " + p.text("chat-box");
+    if (findEl(box, (e) => e.getAttribute && e.getAttribute("href") && /Open the chat/.test(e.text()))) return "an Open the chat link was offered";
+    if (/null|undefined/.test(p.text("chat-box"))) return "a missing address was printed: " + p.text("chat-box");
+    if (!p.text("chat-box").includes("start the chat again")) return "the way out is not said: " + p.text("chat-box");
+    if (!p.button("chat-box", "Stop")) return "no Stop";
+  },
+
   async "a failed start shows why and llama-server's own output"() {
     const failed = { state: "failed", error: "llama-server stopped before it was ready (exit code 1).", cmd: PREVIEW.cmd,
       log: ["fake llama-server args", "error: failed to load model 'm.gguf'"], model: "M" };
