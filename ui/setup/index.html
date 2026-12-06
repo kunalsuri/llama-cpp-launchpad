@@ -1342,6 +1342,7 @@ function llamaJob(L) {
       : j.checksum === "none-published" ? "GitHub publishes no checksum for this download, so only its size was checked." : "";
     return [h("div", { class: "notice info", role: "status" }, icon("check"), h("div", { class: "notice-body" },
         h("b", {}, "llama.cpp is installed. "), (j.version || "") + " at " + (j.path || ""), check ? h("p", { class: "muted", style: "margin:6px 0 0" }, check) : null)),
+      j.warning ? h("div", { class: "notice warn", role: "alert" }, icon("alert"), h("div", { class: "notice-body" }, j.warning)) : null,
       j.shadowed ? h("div", { class: "notice warn", role: "status" }, icon("alert"), h("div", { class: "notice-body" }, j.shadowed)) : null,
       h("div", { class: "actions" }, h("button", { class: "btn", onclick: llamaContinue }, lastDone ? "Back to your model" : "Continue")), log];
   }

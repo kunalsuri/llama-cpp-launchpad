@@ -389,6 +389,21 @@ class TestInstall(InstallBase):
         s = self.wait("done", "failed")
         self.assertEqual((s["state"], s["checksum"]), ("done", "none-published"))
 
+    def test_without_a_published_checksum_the_status_carries_a_loud_warning(self):
+        self.serve("llama-b7777-bin-ubuntu-x64.tar.gz", tar_bytes("llama-b7777", {"llama-server": b"FAKE-OK"}), digest=None)
+        self.inst.start()
+        s = self.wait("done", "failed")
+        self.assertEqual(s["state"], "done")
+        for word in ("WARNING", "SHA-256", "size", "same listing"):
+            self.assertIn(word, s["warning"])
+        self.assertTrue(any("WARNING" in line for line in s["log"]), s["log"])
+
+    def test_with_a_published_checksum_there_is_no_warning(self):
+        self.serve("llama-b7777-bin-ubuntu-x64.tar.gz", tar_bytes("llama-b7777", {"llama-server": b"FAKE-OK"}))
+        self.inst.start()
+        s = self.wait("done", "failed")
+        self.assertEqual((s["state"], s["checksum"], s["warning"]), ("done", "verified", ""))
+
     def test_a_size_mismatch_installs_nothing(self):
         a = self.serve("llama-b7777-bin-ubuntu-x64.tar.gz", tar_bytes("llama-b7777", {"llama-server": b"FAKE-OK"}), digest=None)
         a["size"] += 1

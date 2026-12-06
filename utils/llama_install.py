@@ -46,6 +46,9 @@ REDIRECT_SUFFIX = ".githubusercontent.com"
 STAGING = ".launchpad-install"
 USER_AGENT = "llama-cpp-launchpad"
 BREW_CMD = ["install", "llama.cpp"]
+NO_CHECKSUM_WARNING = ("WARNING: this llama.cpp build could not be verified against a published SHA-256 checksum. "
+                       "Only its size was checked, and that size comes from the same listing as the download, "
+                       "so it does not prove the file is genuine.")
 KIND_LABEL = {"cuda": "CUDA build for your NVIDIA graphics card", "vulkan": "Vulkan build for your graphics card",
               "cpu": "CPU build"}
 
@@ -751,4 +754,7 @@ class Installer:
         self._say(f"Installed: {found} ({version})")
         if self.on_done:
             self.on_done()
-        self._end(state="done", path=found, version=version, checksum=checksum, shadowed=shadowed)
+        warning = NO_CHECKSUM_WARNING if checksum == "none-published" else ""
+        if warning:
+            self._say(warning)
+        self._end(state="done", path=found, version=version, checksum=checksum, warning=warning, shadowed=shadowed)

@@ -314,6 +314,20 @@ class TestLauncherExitStatus(unittest.TestCase):
             last = code_lines(path)[-1]
             self.assertRegex(last, r"(?i)^exit /b %\w+%$", f"{path.name}: last line is {last!r}; end with exit /b %rc%")
 
+    def test_every_windows_launcher_that_runs_a_bare_command_skips_the_current_folder(self):
+        """cmd.exe looks in the current folder before PATH for a bare `py` or `python`, so a planted python.exe
+        there would run. NoDefaultCurrentDirectoryInExePath=1 turns that off; every .bat sets it (inside setlocal)."""
+        for path in sorted((ROOT / "scripts" / "win").glob("*.bat")):
+            lines = [line.lower() for line in code_lines(path)]
+            self.assertIn("setlocal", lines, f"{path.name}: no setlocal, the setting would leak into the caller")
+            self.assertIn('set "nodefaultcurrentdirectoryinexepath=1"', lines, f"{path.name}: current folder not skipped")
+            self.assertLess(lines.index('set "nodefaultcurrentdirectoryinexepath=1"'),
+                            next(i for i, line in enumerate(lines) if line.startswith(("where ", "powershell ", "call "))),
+                            f"{path.name}: the protection must come before the first command")
+            for line in lines:   # `where` always looks in the current folder too, unless told to search PATH only
+                if line.startswith("where "):
+                    self.assertTrue(line.startswith("where $path:"), f"{path.name}: {line!r} also searches the current folder")
+
     def test_launchers_really_pass_the_status_through(self):
         """Run the launchers that exist for this OS with an option no tool accepts: argparse exits with 2."""
         scripts = ROOT / "scripts"
