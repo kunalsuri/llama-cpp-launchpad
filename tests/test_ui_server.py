@@ -95,8 +95,8 @@ class UiBase(tms.Base):
         conn.close()
         return r.status, r, raw
 
-    def get_json(self, path):
-        status, _, raw = self.call("GET", path)
+    def get_json(self, path, token=True):
+        status, _, raw = self.call("GET", path, headers={"X-LP-Token": self.app.token} if token else None)
         self.assertEqual(status, 200, raw)
         return json.loads(raw)
 
@@ -114,6 +114,7 @@ class TestPage(UiBase):
         self.assertIn(b"What will you use it for?", raw)
         csp = resp.getheader("Content-Security-Policy")
         self.assertIn("default-src 'none'", csp)
+        self.assertNotIn("unsafe-inline", re.search(r"script-src[^;]*", csp).group(0))
         self.assertIn("connect-src 'self'", csp)
         self.assertEqual(resp.getheader("X-Frame-Options"), "DENY")
         self.assertEqual(resp.getheader("Cache-Control"), "no-store")
@@ -239,6 +240,57 @@ class TestPageScript(unittest.TestCase):
 
 
 class TestGuards(UiBase):
+    def test_get_routes_with_side_effects_need_the_token(self):
+        """A web page can fire a GET with <img src>, so the GETs that ask the network or write caches need the token."""
+        with unittest.mock.patch("hf_radar.sync_radar") as sync, unittest.mock.patch("hf_radar.load_latest", return_value={"models": []}), \
+                unittest.mock.patch.object(self.app, "more") as more, unittest.mock.patch.object(self.app.installer, "update_info") as update:
+            for path in ("/api/radar?sync=1", "/api/more?use=chat", "/api/more?use=chat&all=1", "/api/llama"):
+                self.assertEqual(self.call("GET", path)[0], 403, path)
+                self.assertEqual(self.call("GET", path, headers={"X-LP-Token": "wrong"})[0], 403, path)
+            sync.assert_not_called()
+            more.assert_not_called()
+            update.assert_not_called()
+            more.return_value = {"models": []}
+            update.return_value = {}
+            sync.return_value = {"models": []}
+            self.assertEqual(self.call("GET", "/api/more?use=chat", headers={"X-LP-Token": self.app.token})[0], 200)
+            self.assertEqual(self.call("GET", "/api/llama", headers={"X-LP-Token": self.app.token})[0], 200)
+            self.assertEqual(self.call("GET", "/api/radar?sync=1", headers={"X-LP-Token": self.app.token})[0], 200)
+            more.assert_called_once()
+            update.assert_called_once()
+            sync.assert_called_once()
+
+    def test_read_only_gets_need_no_token(self):
+        with unittest.mock.patch("hf_radar.load_latest", return_value={"models": []}):
+            for path in ("/api/state", "/api/progress", "/api/radar", "/api/radar?gpu_only=1"):
+                self.assertEqual(self.call("GET", path)[0], 200, path)
+
+    def test_pages_get_a_fresh_script_nonce_each_time(self):
+        for path in ("/", "/guard"):
+            nonces = []
+            for _ in range(2):
+                status, resp, raw = self.call("GET", path)
+                self.assertEqual(status, 200)
+                csp = resp.getheader("Content-Security-Policy")
+                script_src = re.search(r"script-src([^;]*)", csp).group(1)
+                self.assertNotIn("unsafe-inline", script_src)
+                self.assertNotIn("unsafe-eval", script_src)
+                nonce = re.fullmatch(r"\s*'nonce-([A-Za-z0-9_-]{20,})'\s*", script_src).group(1)
+                tags = re.findall(rb"<script\b[^>]*>", raw)
+                self.assertTrue(tags, path)
+                for tag in tags:
+                    self.assertIn(f'nonce="{nonce}"'.encode(), tag, path)
+                nonces.append(nonce)
+            self.assertNotEqual(nonces[0], nonces[1], path)
+
+    def test_pages_have_no_inline_handlers_or_script_urls(self):
+        """The CSP would block them; this makes sure nobody adds one without noticing (setup and guard pages)."""
+        for page in (ui_server.PAGE, ui_server.GUARD_PAGE):
+            text = page.read_text(encoding="utf-8")
+            self.assertNotRegex(text, r"(?i)<[a-z][^>]*\son[a-z]+\s*=", page.name)
+            self.assertNotRegex(text, r"(?i)javascript:", page.name)
+            self.assertNotRegex(text, r"\beval\s*\(|new\s+Function\b|set(Timeout|Interval)\(\s*[\"'`]", page.name)
+
     def test_wrong_host_is_refused(self):
         for host in ("evil.example", f"evil.example:{self.port}", f"127.0.0.1:{self.port + 1}", "127.0.0.1"):
             self.assertEqual(self.call("GET", "/api/state", host=host)[0], 403, host)

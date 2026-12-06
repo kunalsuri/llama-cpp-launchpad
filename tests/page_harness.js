@@ -328,6 +328,24 @@ const scenarios = {
     if (!p.text("others").includes("Fresh Hub Model")) return "new search results missing: " + p.text("others");
   },
 
+  async "GET requests that ask the network carry the page token"() {
+    const seen = {};
+    const p = makePage({
+      routes: (path, opts) => {
+        seen[path] = opts && opts.headers && opts.headers["X-LP-Token"];
+        if (path === "/api/state") return STATE;
+        if (path === "/api/progress") return { state: "idle" };
+        if (path === "/api/recommend") return { models: [{ id: "c1", title: "Chat Model", verdict: "smooth", where: "cpu", size_h: "1 GB", have: false, note: "" }] };
+        if (path === "/api/more") return { models: [] };
+        return {};
+      },
+    });
+    await p.start();
+    p.button("tiles", "General chat").click(); await p.settle();
+    await p.click("more-btn");
+    if (seen["/api/more"] !== STATE.token) return "/api/more went without the token: " + JSON.stringify(seen);
+  },
+
   async "a failed Hub search shows a message and can be tried again"() {
     let n = 0;
     const p = makePage({
