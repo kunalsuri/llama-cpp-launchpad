@@ -13,7 +13,7 @@ class El {
     this.hidden = hidden;
     this.disabled = false;
     this.className = className;
-    this.textContent = "";
+    this._text = "";
     this.innerHTML = "";
     this.value = "";
     this.placeholder = "";
@@ -33,6 +33,14 @@ class El {
       toggle: (c, on) => { const has = this.classList.contains(c); const want = on === undefined ? !has : !!on; (want ? this.classList.add : this.classList.remove)(c); return want; },
       contains: (c) => this.className.split(/\s+/).filter(Boolean).includes(c),
     };
+  }
+  // Like the DOM: assigning textContent throws away every child node. A <select> loses its options, so its
+  // value is empty until the next <option> is appended (which then becomes the selected one).
+  get textContent() { return this._text; }
+  set textContent(v) {
+    this._text = String(v);
+    this.children = [];
+    if (this.tagName === "SELECT") this.value = "";
   }
   appendChild(child) {
     this.children.push(child);
@@ -186,11 +194,15 @@ async function check(name, fn) {
     await p.settle();
     p.tasksGroup.children[1].click();
     if (!p.els.get("form").classList.contains("code")) return "form missing code class";
+    const sel = p.els.get("option");
+    if (sel.children.length !== 2) return "explain should offer 2 options, got " + sel.children.length;
+    if (sel.value !== "beginner") return "explain should select beginner, got " + sel.value;
     p.els.get("text").value = "print(1)";
     await p.els.get("form").handlers.submit[0]({ preventDefault() {} });
     await p.settle();
     if (!p.sent.length) return "no completion request sent";
     const userMsg = p.sent[0].messages[1].content;
+    if (!p.sent[0].messages[0].content.includes("new to programming")) return "system prompt for beginner: " + p.sent[0].messages[0].content;
     if (!userMsg.includes("Explain this code") || !userMsg.includes("print(1)")) return "user prompt: " + userMsg;
     if (p.els.get("output").textContent !== "Explained.") return "output: " + p.els.get("output").textContent;
     if (!p.store.get("lp.tasks.history.v1")) return "history not saved";

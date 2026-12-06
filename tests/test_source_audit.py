@@ -33,6 +33,31 @@ ALLOWED_HOSTS = {"huggingface.co", "github.com", "api.github.com", "127.0.0.1"}
 ALLOWED_PROGRAMS = {"nvidia-smi", "sysctl", "--list-devices", "llama-server", "llama-bench"}
 
 
+def not_get_only(source):
+    """Return what in `source` could make an urllib request something other than a plain GET.
+
+    A body or a method can arrive through urlopen(url, data), Request(url, data), Request(..., data=...),
+    Request(..., method=...), req.data = ..., req.method = ... or req.add_data(...). The only things allowed are
+    the url (first positional argument), headers= on Request, and timeout= on urlopen."""
+    allowed = {"Request": {"headers"}, "urlopen": {"timeout"}}
+    found = []
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Call):
+            func = node.func
+            name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
+            if name in allowed:
+                if len(node.args) > 1 or any(isinstance(a, ast.Starred) for a in node.args):
+                    found.append(f"line {node.lineno}: {name}() with more than the url as a positional argument")
+                for kw in node.keywords:
+                    if kw.arg not in allowed[name]:
+                        found.append(f"line {node.lineno}: {name}() with {kw.arg or '**'}=")
+            if name in ("add_data", "set_method", "get_method"):
+                found.append(f"line {node.lineno}: {name}() call")
+        elif isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Store) and node.attr in ("data", "method"):
+            found.append(f"line {node.lineno}: assignment to .{node.attr}")
+    return found
+
+
 def trees():
     for path in SOURCES:
         yield path, ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
@@ -201,11 +226,34 @@ class TestSourceAudit(unittest.TestCase):
         snapshot/history files inside history_dir(). No deletes or subprocesses."""
         text = (UTILS / "hf_radar.py").read_text(encoding="utf-8")
         self.assertEqual(text.count("urllib.request.urlopen("), 1, "only http_json opens network connections")
-        self.assertNotRegex(text, r"urlopen\([^)]*data=", "no request bodies are sent")
+        self.assertEqual(not_get_only(text), [], "every request is a plain GET: no body, no method override")
         self.assertNotRegex(text, r"(getpass|gethostname|getlogin|node\(\)|platform\.(node|uname)|os\.environ\.copy|getnode|socket)")
         self.assertNotRegex(text, r"(subprocess|run_cmd|shutil|unlink|os\.remove|rmdir|rmtree)")
         self.assertEqual(re.findall(r"\.open\(([^)]*)\)", text), ['"a", encoding="utf-8"'])
         self.assertEqual(re.findall(r"([a-z_]+)\.write_text\(", text), ["prev_file", "snap_file", "latest_file"])
+
+    def test_get_only_check_catches_bodies_and_method_overrides(self):
+        """The GET-only audit must see every way to turn a request into a POST, not only urlopen(data=...)."""
+        plain = ("import urllib.request\n"
+                 "req = urllib.request.Request(url, headers={'User-Agent': 'x'})\n"
+                 "urllib.request.urlopen(req, timeout=5)\n")
+        self.assertEqual(not_get_only(plain), [])
+        bad = {
+            "Request data keyword": "urllib.request.Request(url, data=b'x', headers=h)\n",
+            "Request positional body": "urllib.request.Request(url, b'x', h)\n",
+            "Request method keyword": "urllib.request.Request(url, headers=h, method='POST')\n",
+            "Request **kwargs": "urllib.request.Request(url, **opts)\n",
+            "Request *args": "urllib.request.Request(*parts)\n",
+            "urlopen data keyword": "urllib.request.urlopen(req, data=b'x', timeout=5)\n",
+            "urlopen positional body": "urllib.request.urlopen(req, b'x')\n",
+            "bare Request name": "Request(url, data=b'x')\n",
+            "data assigned": "req.data = b'x'\n",
+            "method assigned": "req.method = 'PUT'\n",
+            "add_data": "req.add_data(b'x')\n",
+        }
+        for label, source in bad.items():
+            with self.subTest(label):
+                self.assertTrue(not_get_only(source), f"{label} was not reported")
 
     def test_no_obfuscation(self):
         for path in SOURCES:
