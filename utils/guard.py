@@ -215,12 +215,17 @@ def load_rules(path=None) -> list:
     return rules
 
 
+_BLANKS = re.compile(r"[ \t\f\v]{2,}")
+
+
 def scan(text: str, where: str, rules: list) -> list:
     """-> one finding per rule that matches text: {id, severity, what, match, snippet}. Text longer than LINE_MAX is
     searched in overlapping windows of LINE_MAX, so no rule ever scans more than that at once (a 2 MB line of
     `curl curl curl` would otherwise take quadratic time) and a match across a cut is still found."""
-    text = (text or "")[:MAX_SCAN]
-    spans = [(0, len(text))] if len(text) <= LINE_MAX else [
+    # Rules bound their whitespace (\s{1,50}) so they cannot run away; a shell ignores how many spaces there are, so a
+    # run of spaces and tabs is read as one space first, and padding cannot slip a command past a bound.
+    text = _BLANKS.sub(" ", (text or "")[:MAX_SCAN])
+    spans =[(0, len(text))] if len(text) <= LINE_MAX else [
         (a, min(a + LINE_MAX, len(text))) for a in range(0, len(text) - LINE_OVERLAP, LINE_MAX - LINE_OVERLAP)]
     found = []
     for r in rules:
